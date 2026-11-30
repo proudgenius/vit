@@ -208,6 +208,23 @@ Details are in [docs/RESOLVE_API_LIMITATIONS.md](docs/RESOLVE_API_LIMITATIONS.md
 
 With `GEMINI_API_KEY` set and the `ai` extra installed, Vit uses Google's Gemini API to resolve merges that cross files (a clip deleted on one branch and graded on another), to suggest commit messages and to compare branches in the panel. This sends timeline metadata, including clip names and marker text, to Google. Everything works without a key; `vit merge --no-ai` skips it explicitly. Audit snapshots never use it.
 
+## Remotes: GitHub, Gitea, or your own server
+
+Vit reaches a remote only through `git`, so any Git server works. A project or a record folder can have several, for example a Gitea on your own network and a copy online:
+
+```bash
+vit remote add local  http://localhost:3000/you/edits.git
+vit remote add online https://gitea.example.com/you/edits.git
+vit remote check     # does each one answer and accept the sign-in?
+vit push             # sends to every remote
+```
+
+- `vit push` reports each remote separately. One being switched off does not stop the others.
+- When a push fails, Vit says why in terms of that host: a refused sign-in, an untrusted certificate, a server that isn't answering, a missing repository.
+- Run without a terminal, from an assistant or a hook, Vit never waits on a sign-in prompt. It fails at once and says to sign in from a terminal.
+
+What gets pushed is the record of the edit. Footage, renders and the Resolve project stay where they are. Sign-in and certificate setup are in [docs/COLLABORATION.md](docs/COLLABORATION.md).
+
 ## Commands
 
 Audit snapshots:
@@ -234,7 +251,8 @@ Branch and merge:
 | `vit merge <branch>` | Merge a branch |
 | `vit diff`, `vit log`, `vit status` | See changes, history, state |
 | `vit revert` | Undo the last version |
-| `vit push`, `vit pull`, `vit clone`, `vit remote`, `vit collab` | Share through a Git remote |
+| `vit push`, `vit pull`, `vit clone`, `vit collab` | Share through Git remotes; `vit push` sends to all of them |
+| `vit remote add`, `list`, `check`, `remove` | Manage remotes and test that they answer |
 | `vit validate` | Check a timeline for overlaps and orphaned references |
 | `vit install-resolve`, `vit uninstall-resolve` | Add or remove the panel scripts |
 
@@ -286,6 +304,7 @@ vit/
   validator.py        # overlap and reference checks
   ai_merge.py         # Gemini merge helper (optional)
   core.py             # Git wrapper
+  remotes.py          # several remotes, host-aware failure help
 resolve_plugin/       # the panel and Scripts-menu entries
 templates/            # .mcp.json templates per platform
 docs/                 # reference
