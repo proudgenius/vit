@@ -1,33 +1,26 @@
-# Vit — Git for Video Editing
+# Vit
 
-[![Vit Demo](https://img.youtube.com/vi/phS28hhJSP8/maxresdefault.jpg)](https://www.youtube.com/watch?v=phS28hhJSP8)
+Version control for DaVinci Resolve timelines. Vit records the decisions in an edit (which clip, where, how long, at what level, in what colour) as small JSON files in a Git repository, so every change to a cut has a readable history. It never stores or touches media.
 
-Vit brings git-style version control to video editing. Instead of versioning raw media files, Vit tracks **timeline metadata** — clip placements, color grades, audio levels, effects, and markers — as lightweight JSON, using Git as the backend.
+This is a fork of [Lucas Jin's Vit](https://github.com/LucasHJin/Vit). The original lets a team branch and merge a timeline from a panel inside Resolve. This fork keeps that and adds a second, read-only mode built for AI-assisted editing: **audit snapshots**, which record what an assistant or script changed, check the result against your rules, and confirm the change stayed where it was meant to.
 
-Collaborators (editors, colorists, sound designers) work in parallel on branches and merge changes cleanly, just like developers with code.
+## Two ways to use it
 
-## How It Works
+|  | Audit snapshots | Branch and merge |
+|---|---|---|
+| For | Keeping a record while an assistant, a script or you change a timeline | A team working on one timeline in parallel |
+| Runs from | Anywhere: terminal, MCP, a hook | The Vit panel inside Resolve |
+| Tracks | Every timeline in the project, each with its own history | One timeline per repository |
+| Changes Resolve | Never. It only reads | Yes: switching branches rebuilds the timeline |
+| Starts with | `vit snapshot` | `vit init`, then the panel |
 
-Vit serializes your DaVinci Resolve timeline into **domain-split JSON files**:
+The two modes keep their files apart and can share a repository.
 
-| File | Contents | Typical Owner |
-|------|----------|---------------|
-| `cuts.json` | Clip placements, in/out points, transforms | Editor |
-| `color.json` | Color grading per clip | Colorist |
-| `audio.json` | Levels, panning | Sound Designer |
-| `effects.json` | Effects, transitions | Editor / VFX |
-| `markers.json` | Markers, notes | Anyone |
-| `metadata.json` | Frame rate, resolution, track counts | Rarely changed |
+## Install
 
-Different roles edit different files, so Git merges them without conflicts. When cross-domain issues arise (e.g., a deleted clip still referenced in `color.json`), an AI-powered semantic merge resolves them.
+You need Python 3.8 or later and Git. Anything that talks to Resolve from outside it (snapshots, the MCP server) also needs **DaVinci Resolve Studio** with Preferences > System > General > "External scripting using" set to **Local**.
 
-## Installation
-
-**Requirements:** Python 3.8+, Git, DaVinci Resolve (Studio, for anything that talks to Resolve from outside it)
-
-### One-Line Install
-
-macOS / Linux:
+macOS and Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/proudgenius/vit/main/install.sh | bash
@@ -39,220 +32,274 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/proudgenius/vit/main/install.ps1 | iex
 ```
 
-The installer puts vit in `~/.vit`, installs the Resolve panel scripts, creates a record folder at `~/.vit/record`, checks whether Resolve is reachable, and prints the MCP config for your assistant. Vit itself has no Python dependencies.
+The installer:
 
-### Manual Install
+1. Puts Vit in `~/.vit` with its own Python environment.
+2. Installs the panel scripts into Resolve.
+3. Creates a record folder at `~/.vit/record`.
+4. Checks whether Resolve is reachable, and says what is wrong if not.
+5. Prints the MCP configuration for your assistant.
+
+Vit has no Python dependencies of its own.
+
+To install by hand:
 
 ```bash
 git clone https://github.com/proudgenius/vit.git
 cd vit
 pip install .
-vit install-resolve   # panel scripts for DaVinci Resolve (branch/merge workflow)
-vit setup ~/vit-record   # record folder + Resolve check + MCP config
+vit setup ~/vit-record     # record folder, Resolve check, MCP config
+vit install-resolve        # panel scripts, for branch and merge
 ```
 
-Optional extras: `pip install ".[qt]"` for the Qt panel, `".[ai]"` for Gemini merge help, `".[all]"` for both.
+Optional extras: `pip install ".[qt]"` for the Qt panel, `".[ai]"` for the Gemini merge helper, `".[all]"` for both.
 
-### Use with an AI assistant (MCP)
+## Audit snapshots
 
-`vit setup` prints a ready `.mcp.json` for the four servers that work together: DaVinci Resolve's own MCP, RavenSeek, RavenWriter and vit. To have it merged into an existing config instead (backed up first; entries other setups wrote are kept):
+A snapshot reads a timeline from the running Resolve and commits its state. Take one before a change and one after, and the second tells you exactly what the change did.
 
 ```bash
-vit setup ~/vit-record --mcp-json /path/to/project/.mcp.json
+vit snapshot -m "before: swap the orange shot"
+
+# ... make the change in Resolve, by hand or by script ...
+
+vit snapshot -m "swap the orange shot on V2" \
+    --expect '{"tracks": ["V2"], "range": [670, 783]}'
 ```
 
-Templates with placeholders are in [`templates/`](templates/). See [docs/SNAPSHOTS.md](docs/SNAPSHOTS.md).
+The second command prints what changed, lists anything that breaks your rules, and exits with code 3 if the change touched anything outside V2 or outside that range.
 
-## Usage Guide (GUI — Primary Workflow)
-
-The main way to use Vit is through the **panel inside DaVinci Resolve** (`Workspace → Scripts → Vit Panel`). You only need the terminal for the one-time project setup.
-
-### What you need before starting
-
-- **A shared GitHub repo** (or any Git remote) — this is how collaborators share timeline changes. Create an empty repo on GitHub first (no README, no license).
-- **Your footage shared separately** — Vit tracks edit decisions, not raw video files. Share footage the way you already do (shared drive, Dropbox, server). Collaborators relink in Resolve if paths differ.
-- **An initialized vit project** — run `vit init` once in Terminal to create the `.vit/` config and initial timeline snapshot. This produces the JSON metadata files (`cuts.json`, `color.json`, etc.) that Vit versions from that point on.
-
-> See [`docs/COLLABORATION.md`](docs/COLLABORATION.md) for the full step-by-step collaboration setup, including how to invite teammates and handle relinking footage.
-
----
-
-### Person who starts the project (once, in Terminal)
+### Reading the record back
 
 ```bash
-# 1. Create and enter the project folder
+vit summary "Promo - rough cut v1"         # the cut now, one line per clip
+vit summary "Promo - rough cut v1" a1b2c3d # the cut as it was at a commit
+vit log --timeline "Promo - rough cut v1"  # one line per change
+vit diff a1b2c3d --timeline "Promo - rough cut v1"
+vit timelines                              # which timelines have a record
+```
+
+A summary looks like this:
+
+```
+Promo - rough cut v1 — 24 fps, 3 video clips, 01:00:00:00–01:00:30:00, 3 audio clips, 1 markers
+V1
+  01:00:00:00–01:00:12:00  SERVICE 3 INTERVIEW.MP4  src 2400–2688  ← scene 1 line 2
+  01:00:12:00–01:00:30:00  SERVICE 3 INTERVIEW.MP4  src 3100–3532  ← scene 1 line 5
+V2
+  01:00:12:12–01:00:15:00  B014_closet_measure.mov  src 24–84  speed 50%  [Orange]
+A1  3 clips
+A2  (locked)
+MARKERS
+  01:00:12:00  Blue  "Covers the jump cut": check the boat isn't too early
+```
+
+It is far smaller than the JSON behind it, which makes it the right thing for an assistant to read at the start of a session.
+
+### What a snapshot gives you
+
+- **A history per timeline.** Each timeline is filed under its unique ID in Resolve, so "rough cut v1", "v2" and "v3" don't overwrite each other, and renaming a timeline keeps its history.
+- **Diffs that mean something.** Clips are identified by Resolve's own ID, so inserting one clip reads as "one added, the rest moved". Moves, trims, slips, renames, level changes and colour changes are each reported as what they are.
+- **Your marks.** Clip colours, track names and track locks are recorded. A change on a track that was locked comes back as an issue.
+- **Your rules.** An optional `rules.json` is checked on every snapshot.
+- **A scope check.** `--expect` says what a change was meant to touch, and the snapshot says whether it stayed inside.
+- **A journal.** `--journal` stores the tool call or script that made the change next to the result.
+- **Links.** `--links` ties clips to outside references, such as a script's scene and line or a search tool's clip ID.
+
+### Rules
+
+`vit rules --init` writes a starter `rules.json` in the record folder. Each rule is optional:
+
+| Rule | Flags |
+|---|---|
+| `min_clip` | A clip shorter than a given length on the listed tracks |
+| `no_repeats` | The same source used twice on the listed tracks |
+| `no_video_only` | Picture with no sound under it |
+| `no_gaps` | A stretch with no picture |
+| `ends_together` | Music ending before or after the picture |
+| `duration` | The timeline running under or over a length |
+| `unresolved_colors` | Clips still carrying a review colour |
+| `banned` | A named clip, or part of one, that must not be used |
+
+Rules can differ per timeline by name pattern, so a 9:16 cutdown can relax what the main cut enforces. `vit rules "<timeline>"` runs the checks without taking a snapshot.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Recorded |
+| 1 | Could not run: Resolve not reachable, no such timeline, bad input |
+| 3 | `--expect` was given and the change went outside it |
+| 4 | `--strict` was given and a rule or the validator reported an error |
+
+The snapshot is committed in every case except code 1, because it is the record of what happened.
+
+### What a snapshot does not see
+
+Effects and transitions, audio fades and EQ, keyframes, speed ramps, clip markers (timeline markers are recorded), whether a track is enabled or muted, Media Pool changes, project settings and renders. For those, the journal holds what was asked for; a snapshot cannot confirm the result.
+
+A snapshot is a record, not a rollback. To be able to go back, duplicate the timeline in Resolve or export a `.drp` before a change.
+
+Full reference: [docs/SNAPSHOTS.md](docs/SNAPSHOTS.md).
+
+## Use with an AI assistant
+
+`vit mcp -C <record folder>` is an MCP server (stdin and stdout, standard library only) that gives an assistant the same record:
+
+| Tool | Does |
+|---|---|
+| `snapshot` | Records a timeline and returns what changed, the scope verdict and any issues |
+| `summary` | One line per clip from the last snapshot, or from an older commit |
+| `history` | One line per change, newest first |
+| `diff` | Changes between a commit and the last snapshot |
+| `timelines` | Which timelines have a record |
+
+Only `snapshot` talks to Resolve, and it only reads. Results are short plain text; an unchanged snapshot is three lines.
+
+`vit setup` prints a ready `.mcp.json` with this machine's paths filled in. It covers the four servers this fork is built to work alongside: Resolve's own MCP server, RavenSeek, RavenWriter and Vit. To merge it into a config you already have:
+
+```bash
+vit setup ~/.vit/record --mcp-json /path/to/project/.mcp.json
+```
+
+The file is backed up first, and entries already in it are left alone. Templates with placeholders are in [`templates/`](templates/). Use `--only-vit` for the Vit entry alone.
+
+The pattern an assistant should follow:
+
+1. `snapshot` at the start of a session. If you edited by hand since last time, the result says exactly what.
+2. `history` and `summary` to learn the state of the cut, instead of scripting Resolve to list it.
+3. `snapshot` before and after every change, with `journal` set to the call it made and `expect` set to what the change was meant to touch.
+4. Stop and report if the scope check fails or an issue comes back.
+
+## Branch and merge
+
+This is the original Vit workflow: collaborators each work on a branch and merge, as developers do with code. The timeline is split across files by discipline, so an editor, a colourist and a sound designer usually change different files and Git merges them cleanly.
+
+| File | Holds | Usually changed by |
+|---|---|---|
+| `cuts.json` | Clip placements, in and out points, transforms, speed | Editor |
+| `color.json` | Grade per clip | Colourist |
+| `audio.json` | Levels, pan | Sound designer |
+| `effects.json` | Effects, transitions | Editor, VFX |
+| `markers.json` | Markers and notes | Anyone |
+| `metadata.json` | Frame rate, resolution, track counts | Rarely changed |
+
+One-time setup, in a terminal:
+
+```bash
 vit init my-project
 cd my-project
-
-# 2. Connect to your shared GitHub repo
-vit collab setup   # paste your empty repo URL when prompted
+vit collab setup          # paste the URL of an empty Git remote
 ```
 
-Open DaVinci Resolve, load your project and timeline, then open the Vit Panel (`Workspace → Scripts → Vit Panel`) and **Save Version** to create the first snapshot. Vit serializes the timeline to JSON and commits it. Send the `vit clone …` URL that Terminal prints to your collaborators.
+After that, work from the panel in Resolve (Workspace > Scripts > Vit Panel): **Pull**, **Switch Branch**, edit, **Save Version**, **Push**. A lead merges branches with **Merge**. Collaborators join with `vit clone <url>` and relink footage in Resolve; footage is shared however you already share it.
 
----
+Step-by-step setup for a team is in [docs/COLLABORATION.md](docs/COLLABORATION.md). The original project's [demo video](https://www.youtube.com/watch?v=phS28hhJSP8) shows the panel in use.
 
-### Collaborators joining (once, in Terminal)
+Things to know before relying on it:
 
-```bash
-# Clone the project
-vit clone https://github.com/yourname/your-repo.git
-cd your-repo
+- **Switching branches rebuilds the timeline.** Keyframes, speed ramps and the structure of a colour node graph do not survive. Grades come back from a saved DRX still on Studio, or as an estimate otherwise.
+- **Each switch leaves the previous timeline behind**, renamed `.vit-old`, for you to delete.
+- **It suits early stages best**: assembly and rough cut, before finishing work exists to lose.
 
-# Pull the latest timeline state
-vit checkout main
-```
+Details are in [docs/RESOLVE_API_LIMITATIONS.md](docs/RESOLVE_API_LIMITATIONS.md).
 
-Open Resolve, run **Vit Panel → Switch Branch**, choose your footage folder, and relink any offline clips. Then create your own branch:
+### Optional AI merge help
 
-```bash
-vit branch your-name
-```
-
-From here on, everything happens in the panel.
-
----
-
-### Daily workflow (entirely in the Resolve panel)
-
-1. **Pull** — fetch the latest changes from the team
-2. **Switch Branch** — restore the timeline to your branch
-3. Edit in Resolve as usual
-4. **Save Version** — serialize your timeline changes and commit
-5. **Push** — share your work
-
----
-
-### Merging work (lead / editor)
-
-In the panel:
-
-1. Pull to get everyone's latest commits
-2. Switch to `main` (or whichever branch you merge into)
-3. **Merge** → select the branch to bring in
-4. Review the diff summary the panel shows; the panel uses AI to recommend a strategy when a key is set, or falls back to change-count heuristics without one
-5. Push the merged result
-6. Tell teammates to Pull and Switch Branch to see the merged timeline
-
-For complex cross-domain conflicts (e.g., a clip deleted on one branch but color-graded on another), use `vit merge <branch>` in Terminal — it runs the full AI-assisted resolution flow.
-
----
-
-## Quick Start (CLI)
-
-The CLI mirrors everything the panel does, useful for scripting or when outside Resolve:
-
-```bash
-vit init                        # initialize project (required once)
-vit commit -m "rough cut done"  # save a version
-vit branch color-grade          # create a branch
-vit checkout color-grade        # switch to it
-vit commit -m "first color pass"
-vit checkout main
-vit merge color-grade           # merge back
-vit diff                        # see what changed
-vit log                         # version history
-```
+With `GEMINI_API_KEY` set and the `ai` extra installed, Vit uses Google's Gemini API to resolve merges that cross files (a clip deleted on one branch and graded on another), to suggest commit messages and to compare branches in the panel. This sends timeline metadata, including clip names and marker text, to Google. Everything works without a key; `vit merge --no-ai` skips it explicitly. Audit snapshots never use it.
 
 ## Commands
 
-| Command | Description |
-|---------|-------------|
-| `vit init` | Initialize a new vit project |
-| `vit add` | Serialize timeline and stage changes |
-| `vit commit -m "msg"` | Stage + commit |
-| `vit branch <name>` | Create a new branch |
-| `vit checkout <name>` | Switch branches (restores timeline in Resolve) |
-| `vit merge <branch>` | Merge a branch (with AI conflict resolution) |
-| `vit diff` | Human-readable timeline diff |
-| `vit log` | Formatted version history |
-| `vit revert` | Undo the last commit |
-| `vit push` / `vit pull` | Sync with a remote |
-| `vit status` | Show project status |
+Audit snapshots:
 
-## Audit Snapshots (headless)
+| Command | Does |
+|---|---|
+| `vit setup [folder]` | Create the record folder, check Resolve, print or merge the MCP config |
+| `vit snapshot -m "..."` | Record a timeline. Options: `--timeline`, `--expect`, `--journal`, `--links`, `--color`, `--strict`, `--no-rules`, `--json`, `--full` |
+| `vit summary <timeline> [commit]` | One line per clip |
+| `vit log --timeline <timeline>` | One line per change |
+| `vit diff [commit] --timeline <timeline>` | What changed |
+| `vit timelines` | Timelines that have a record |
+| `vit rules [timeline]` | Check the last snapshot against `rules.json`; `--init` writes a starter |
+| `vit mcp -C <folder>` | Run the MCP server |
 
-`vit snapshot` records a timeline from outside Resolve and commits it, so an assistant or script that changes a timeline leaves a readable record. It keeps a separate history per timeline, identifies clips by Resolve's unique ID, never hashes media, and never restores anything.
+Branch and merge:
 
-```bash
-vit snapshot -m "before: tighten trims"
-# ... make the change ...
-vit snapshot -m "tighten trims on V1" --journal call.json --json
-vit diff --timeline "Promo – rough cut v1"
-vit summary "Promo – rough cut v1"          # one line per clip
-vit log --timeline "Promo – rough cut v1"   # one line per change
-```
+| Command | Does |
+|---|---|
+| `vit init` | Start a project |
+| `vit commit -m "..."` | Save a version |
+| `vit branch <name>` | Create or list branches |
+| `vit checkout <name>` | Switch branch and rebuild the timeline in Resolve |
+| `vit merge <branch>` | Merge a branch |
+| `vit diff`, `vit log`, `vit status` | See changes, history, state |
+| `vit revert` | Undo the last version |
+| `vit push`, `vit pull`, `vit clone`, `vit remote`, `vit collab` | Share through a Git remote |
+| `vit validate` | Check a timeline for overlaps and orphaned references |
+| `vit install-resolve`, `vit uninstall-resolve` | Add or remove the panel scripts |
 
-Snapshots also record the editor's marks (clip colours, track locks), check
-the timeline against the project's own rules, and can verify that a change
-stayed where it was meant to:
+`-C <folder>` or `$VIT_PROJECT_DIR` points a snapshot command at the record folder when you run it from somewhere else.
 
-```bash
-vit rules --init                            # starter rules.json: min shot length, no repeats, ...
-vit snapshot -m "swap the orange shot on V2" \
-    --expect '{"tracks": ["V2"], "range": [670, 783]}'   # exit code 3 if anything else changed
-```
+## Where things are kept
 
-Needs Resolve Studio with external scripting set to Local. See [docs/SNAPSHOTS.md](docs/SNAPSHOTS.md).
-
-## Project Structure
+A record folder used for audit snapshots:
 
 ```
-vit/                      # Core library
-  cli.py                  # CLI entry point
-  core.py                 # Git operations wrapper
-  serializer.py           # Resolve timeline -> JSON
-  deserializer.py         # JSON -> Resolve timeline
-  ai_merge.py             # AI-powered conflict resolution (Gemini)
-  differ.py               # Human-readable diff formatting
-  validator.py            # Post-merge validation
-  models.py               # Data models
-  json_writer.py          # Domain-split JSON I/O
-
-resolve_plugin/           # DaVinci Resolve integration (primary UI)
-  vit_panel_launcher.py   # Panel backend: all git + serialize/deserialize logic
-  vit_panel_tkinter.py    # Tkinter panel UI (default)
-  vit_panel_qt.py         # Qt panel UI (optional, pip install ".[qt]")
-  vit_commit.py           # Script menu: commit
-  vit_branch.py           # Script menu: branch
-  vit_merge.py            # Script menu: merge
-  vit_status.py           # Script menu: status
-  vit_restore.py          # Script menu: restore timeline
-
-tests/                    # Test suite
-docs/                     # Reference docs
-  COLLABORATION.md        # Step-by-step multi-user setup
-  JSON_SCHEMAS.md         # Full schema for all domain JSON files
-  RESOLVE_API_LIMITATIONS.md  # Known Resolve API constraints
-  AI_MERGE_DETAILS.md     # AI merge architecture and prompts
+timelines/
+  index.json              # which timeline each folder belongs to
+  <timeline id>/
+    timeline/             # cuts.json, color.json, audio.json, markers.json, ...
+    assets/manifest.json  # each source file's path
+    links.json            # outside references per clip
+journal/                  # what was asked for, one file per change
+rules.json                # your rules (optional)
 ```
 
-## AI Features
+One record folder can hold every Resolve project. A branch-and-merge project keeps a single timeline in `timeline/` and `assets/` at the top level.
 
-Vit uses the **Gemini API** (`gemini-2.5-flash`) to assist with video editing workflows that go beyond what plain Git can handle. Key uses:
+## Compatibility
 
-- **Semantic merge resolution** — When a merge creates cross-domain conflicts (e.g., one branch deletes a clip while another color-grades it), the AI analyzes BASE/OURS/THEIRS states across all domain files and produces structured per-domain decisions with confidence levels
-- **Interactive conflict clarification** — For ambiguous merges (low-confidence decisions), the AI presents options to the user, then resolves the final JSON based on their choices
-- **Post-merge validation** — A rule-based validator catches orphaned references, overlapping clips, audio/video sync mismatches, and speed/duration inconsistencies after every merge; these issues feed into the AI prompt for smarter resolution
-- **Commit message suggestions** — `vit commit` can auto-generate a descriptive message from the timeline diff using video editing terminology (e.g., "Add B-roll on V2, trim interview end point")
-- **Log summaries** — `vit log --summary` produces a natural-language overview of recent commits for the team
-- **Branch comparison analysis** — The Resolve panel uses AI to compare two branches and recommend a merge strategy before you commit to it
-- **Commit classification** — Commits are auto-categorized as audio, video, or color changes (with a fast heuristic fallback when AI is unavailable)
+Audit snapshots have been run against DaVinci Resolve Studio 21.1.1. That run turned up several differences from older builds, which Vit now handles: speed is read with `GetSpeed()`, audio level and pan are `AudioVolume` and `AudioPan`, and track locks can only be read for the timeline that is open. A snapshot of another timeline keeps the last recorded locks and says so. The notes are in [docs/RESOLVE_API_LIMITATIONS.md](docs/RESOLVE_API_LIMITATIONS.md).
 
-Set `GEMINI_API_KEY` in your environment or project `.env` file to enable AI features. All AI features degrade gracefully — Vit works fully without an API key, you just lose the smart merge and suggestions.
+The free edition of Resolve 21.1 does not allow scripting from outside the app, so snapshots and the MCP server need Studio.
 
-## Testing
+## Development
 
 ```bash
 python -m pytest tests/
 ```
 
-## Contributions
+The tests run against a mock of Resolve's scripting API in `tests/mock_resolve.py`, so they need neither Resolve nor footage.
 
-We are not accepting external pull requests at this time.
+```
+vit/
+  cli.py              # the vit command
+  snapshot.py         # audit snapshots, summary, log, links
+  rules.py            # rules.json checks
+  scope.py            # --expect checks
+  mcp_server.py       # MCP server
+  mcp_config.py       # .mcp.json builder
+  resolve_connect.py  # connecting to Resolve from outside it
+  serializer.py       # Resolve timeline to JSON
+  deserializer.py     # JSON to Resolve timeline (branch and merge only)
+  differ.py           # readable diffs
+  validator.py        # overlap and reference checks
+  ai_merge.py         # Gemini merge helper (optional)
+  core.py             # Git wrapper
+resolve_plugin/       # the panel and Scripts-menu entries
+templates/            # .mcp.json templates per platform
+docs/                 # reference
+tests/
+```
 
-Please feel free to fork the project and build on it independently!
+Reference docs:
 
-## License
+- [docs/SNAPSHOTS.md](docs/SNAPSHOTS.md): audit snapshots, rules, scope, links, MCP
+- [docs/JSON_SCHEMAS.md](docs/JSON_SCHEMAS.md): every field in the JSON files
+- [docs/RESOLVE_API_LIMITATIONS.md](docs/RESOLVE_API_LIMITATIONS.md): what Resolve's API can and cannot do
+- [docs/COLLABORATION.md](docs/COLLABORATION.md): team setup for branch and merge
+- [docs/AI_MERGE_DETAILS.md](docs/AI_MERGE_DETAILS.md): how the Gemini merge helper works
 
-MIT
+## Credits and licence
+
+Vit was created by Lucas Jin; this fork builds on that work. MIT licensed, see [LICENSE](LICENSE).
