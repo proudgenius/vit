@@ -8,7 +8,7 @@ Vit shares the **edit** — timeline cuts, color grades, audio levels. It does *
 
 ## Before anyone starts
 
-1. On **GitHub** (or GitLab, etc.), create a **new empty repository** — no README, no license file.
+1. On your Git server (**GitHub**, **Gitea**, GitLab, or one on your own network), create a **new empty repository** — no README, no license file.
 2. Copy the **HTTPS clone URL** (e.g. `https://github.com/yourname/your-repo.git`).
 
 ---
@@ -32,7 +32,7 @@ Vit shares the **edit** — timeline cuts, color grades, audio levels. It does *
    ```bash
    vit collab setup
    ```
-   Paste the empty repo URL when prompted. Sign in to GitHub if asked.
+   Paste the empty repo URL when prompted. Sign in to your Git server if asked.
 7. Send the `vit clone …` line Terminal prints to your collaborators.
 
 ---
@@ -98,7 +98,53 @@ vit merge other-persons-branch
 | "Not a vit project" | Make sure you're in the folder that contains `.vit`. |
 | "No vit project" in Resolve | Open the panel and pick the correct folder, or set `VIT_PROJECT_DIR` to that folder and restart Resolve. |
 | Timeline looks wrong after clone | Run `vit checkout main` in Terminal, then **Switch Branch** in the panel. |
-| `vit collab setup` fails | Make sure the GitHub repo is **empty** (no files), then try again. Check you're logged in to GitHub. |
+| `vit collab setup` fails | Make sure the remote repo is **empty** (no files), then try again. `vit remote check` says whether the server answers and accepts your sign-in. |
 | Red media after switching branches | Footage paths differ — use Resolve's **Relink** to point clips at your local footage. |
 
 For anything else, see the main [README](../README.md).
+
+## A local server and an online one
+
+A project can have more than one remote, for example a Gitea on your own
+network and a copy online. `vit collab setup` offers to add the second after
+the first, or add them yourself:
+
+```bash
+vit remote add local  http://localhost:3000/you/film.git
+vit remote add online https://gitea.example.com/you/film.git
+vit remote check        # does each one answer and accept the sign-in?
+vit push                # sends to every remote
+```
+
+- `vit push` goes to every remote and reports each one. If one is off or out
+  of reach, the others still get the push, and the command exits with code 1.
+  `vit push --remote online` sends to one.
+- `vit pull` pulls from the remote the branch tracks, or `origin`. With
+  several remotes and neither of those, name one: `vit pull --remote local`.
+- The panel's Push and Pull buttons use the remote called `origin`.
+
+Signing in over HTTPS: use your username and an **access token** as the
+password (Gitea: Settings > Applications > Generate New Token, with repository
+read and write). Set a credential helper so git remembers it, then push once
+from a terminal to enter it:
+
+```bash
+git config --global credential.helper osxkeychain   # macOS
+git config --global credential.helper manager       # Windows
+git config --global credential.helper store         # Linux (saved unencrypted)
+```
+
+When vit runs without a terminal (from an assistant or a hook) it never waits
+for a sign-in prompt: the push fails straight away and says to sign in once
+from a terminal.
+
+A server with a self-signed certificate is refused until git is told to trust
+that certificate:
+
+```bash
+git config --global http.https://nas.local/.sslCAInfo /path/to/server-cert.pem
+```
+
+A token written into a URL (`https://you:token@host/...`) works, but it is
+stored in plain text in the project's `.git/config`. Vit hides it when it
+prints the URL; a credential helper is the better place for it.

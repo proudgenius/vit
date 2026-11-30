@@ -57,7 +57,7 @@ def main():
                 f"No remote configured.\n\n"
                 f"From terminal, run:\n"
                 f"  cd {project_dir}\n"
-                f"  git remote add origin <your-github-url>\n"
+                f"  git remote add origin <your-repo-url>\n"
                 f"  vit pull",
             )
         else:

@@ -143,6 +143,12 @@ Flow: Try git merge → post-merge validation (validator.py) → if issues, send
 
 ---
 
+## Remotes
+
+Any Git host works (GitHub, Gitea, a LAN server); never assume GitHub in code or messages. vit/remotes.py pushes to every remote in turn (`vit push`), reads a failure into a kind (auth, tls, unreachable, not_found, rejected) and gives advice for that host, hides tokens in printed URLs, and disables git's prompts when there is no terminal so an assistant's push can't hang. Never suggest turning certificate checks off.
+
+---
+
 ## Storage Model
 
 **No database. No media storage.** JSON in git only. Media files stay on disk; `manifest.json` records paths/checksums. Git = persistence. Share via GitHub.

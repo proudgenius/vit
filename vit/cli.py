@@ -28,7 +28,6 @@ from .core import (
     git_merge_abort,
     git_merge_base,
     git_pull,
-    git_push,
     git_push_set_upstream,
     git_remote_add,
     git_remote_list,
@@ -729,40 +728,66 @@ def cmd_revert(args):
         print(f"  Error: {e}")
 
 
+def _print_remote_result(result: dict, done: str) -> None:
+    """One remote's outcome, with what to do about it if it failed."""
+    if result["ok"]:
+        print(f"  {done} {result['remote']}  ({result['url']})")
+        return
+    print(f"  Failed: {result['remote']}  ({result['url']})")
+    detail = (result["detail"] or "").strip().splitlines()
+    if detail:
+        print(f"    {detail[-1]}")
+    for line in result["advice"]:
+        print(f"    {line}")
+
+
 def cmd_push(args):
-    """Push to remote."""
-    project_dir = _require_project()
-    remote = args.remote or "origin"
-    branch = args.branch
-    try:
-        output = git_push(project_dir, remote, branch)
-        print(f"  Pushed to {remote}")
-        if output.strip():
-            print(output)
-    except GitError as e:
-        err = str(e)
-        print(f"  Error: {err}")
-        if _is_github_auth_error(err):
-            print()
-            print("  GitHub auth failed. SSH is the recommended fix:")
-            print("    1. ssh-keygen -t ed25519 -C \"your@email.com\"")
-            print("    2. Add ~/.ssh/id_ed25519.pub at https://github.com/settings/ssh/new")
-            print("    3. git remote set-url origin git@github.com:user/repo.git")
-            print("  Or re-run 'vit collab setup' for a guided walkthrough.")
+    """Push to every remote, or to one."""
+    from . import remotes
+
+    project_dir = _require_project(getattr(args, "project_dir", None))
+    results = remotes.push_all(project_dir, only=args.remote, branch=args.branch)
+    if not results:
+        if args.remote:
+            print(f"  Error: there is no remote called '{args.remote}'. See 'vit remote list'.")
+        else:
+            print("  No remotes yet. Add one: vit remote add origin <url>")
+        sys.exit(1)
+    for result in results:
+        _print_remote_result(result, "Pushed to")
+    if not all(r["ok"] for r in results):
+        sys.exit(1)
 
 
 def cmd_pull(args):
-    """Pull from remote."""
-    project_dir = _require_project()
-    remote = args.remote or "origin"
-    branch = args.branch
+    """Pull from a remote."""
+    from . import remotes
+
+    project_dir = _require_project(getattr(args, "project_dir", None))
+    remote = args.remote or remotes.default_pull_remote(project_dir)
+    if not remote:
+        names = [r["name"] for r in git_remote_list(project_dir)]
+        if names:
+            print(f"  Say which remote to pull from: vit pull --remote <{'|'.join(names)}>")
+        else:
+            print("  No remotes yet. Add one: vit remote add origin <url>")
+        sys.exit(1)
+    # Name the branch: a plain "git pull <remote>" refuses unless that remote
+    # is the one the branch tracks, which a second remote never is.
+    branch = args.branch or git_current_branch(project_dir)
     try:
         output = git_pull(project_dir, remote, branch)
         print(f"  Pulled from {remote}")
         if output.strip():
             print(output)
     except GitError as e:
-        print(f"  Error: {e}")
+        err = str(e)
+        print(f"  Error: {err}")
+        url = next((r["url"] for r in git_remote_list(project_dir)
+                    if r["name"] == remote), "")
+        for line in remotes.advice(url, remote, remotes.classify_error(err)):
+            print(f"    {line}")
+        sys.exit(1)
 
 
 def cmd_validate(args):
@@ -913,42 +938,52 @@ def cmd_clone(args):
 
 def cmd_remote(args):
     """Manage remote repositories."""
-    project_dir = _require_project()
+    from . import remotes
+
+    project_dir = _require_project(getattr(args, "project_dir", None))
 
     if args.remote_cmd == "add":
         git_remote_add(project_dir, args.name, args.url)
-        print(f"  Added remote '{args.name}' -> {args.url}")
+        print(f"  Added remote '{args.name}' -> {remotes.display_url(args.url)}")
+        if not getattr(args, "no_check", False):
+            _report_remote_check(remotes.check_all(project_dir, only=args.name))
 
     elif args.remote_cmd == "list" or args.remote_cmd is None:
-        remotes = git_remote_list(project_dir)
-        if remotes:
-            for r in remotes:
-                print(f"  {r['name']}\t{r['url']}")
+        found = git_remote_list(project_dir)
+        if found:
+            for r in found:
+                print(f"  {r['name']}\t{remotes.display_url(r['url'])}")
         else:
             print("  No remotes configured. Run 'vit collab setup' to add one.")
+
+    elif args.remote_cmd == "check":
+        results = remotes.check_all(project_dir, only=getattr(args, "name", None))
+        if not results:
+            print("  No remotes to check. Add one: vit remote add origin <url>")
+            sys.exit(1)
+        _report_remote_check(results)
+        if not all(r["ok"] for r in results):
+            sys.exit(1)
 
     elif args.remote_cmd == "remove":
         git_remote_remove(project_dir, args.name)
         print(f"  Removed remote '{args.name}'")
 
 
-def _is_github_auth_error(error_str: str) -> bool:
-    """Return True if the error looks like a GitHub HTTPS credential rejection."""
-    markers = [
-        "invalid username or token",
-        "password authentication is not supported",
-        "authentication failed",
-        "could not read username",
-        "could not read password",
-        "403",
-        "remote: forbidden",
-    ]
-    lower = error_str.lower()
-    return any(m in lower for m in markers)
+def _report_remote_check(results) -> None:
+    for result in results:
+        if result["ok"]:
+            print(f"  Reachable: {result['remote']}  ({result['url']})")
+        else:
+            _print_remote_result(result, "")
 
 
 def _https_to_ssh_url(url: str) -> str:
-    """Convert https://github.com/user/repo.git → git@github.com:user/repo.git"""
+    """Convert https://github.com/user/repo.git → git@github.com:user/repo.git
+
+    Only for GitHub, whose SSH address is known. Other servers (a Gitea on
+    another port, say) keep the URL they were given.
+    """
     import re
     match = re.match(r"https://github\.com/([^/]+)/(.+)", url)
     if match:
@@ -956,106 +991,97 @@ def _https_to_ssh_url(url: str) -> str:
     return url
 
 
-def _print_ssh_instructions(url: str, remote_name: str) -> None:
-    """Print step-by-step SSH setup guidance."""
-    ssh_url = _https_to_ssh_url(url)
-    print()
-    print("  GitHub no longer accepts passwords over HTTPS.")
-    print("  SSH is the recommended way to authenticate — set it up once and it")
-    print("  works for every GitHub repo on this machine, with no expiry.")
-    print()
-    print("  Step 1 — Generate an SSH key (skip if you already have one):")
-    print('    ssh-keygen -t ed25519 -C "your@email.com"')
-    print("    (press Enter through all prompts to accept defaults)")
-    print()
-    print("  Step 2 — Add your public key to GitHub:")
-    print("    cat ~/.ssh/id_ed25519.pub")
-    print("    Copy the output, then go to:")
-    print("    https://github.com/settings/ssh/new")
-    print("    Paste it in and save.")
-    print()
-    print("  Step 3 — Use the SSH remote URL instead of HTTPS.")
-    if ssh_url != url:
-        print(f"  Your URL:     {url}")
-        print(f"  SSH version:  {ssh_url}")
-        print()
-        print(f"  Update it with:")
-        print(f"    git remote set-url {remote_name} {ssh_url}")
-    else:
-        print("  Use the SSH URL from GitHub: git@github.com:username/repo.git")
-        print("  (On the repo page, click Code -> SSH to copy it)")
-    print()
-    print("  Then re-run: vit collab setup")
+def _setup_one_remote(project_dir: str, name: str, url: str) -> bool:
+    """Add a remote if needed and push the current branch to it."""
+    from . import remotes
+
+    existing = {r["name"] for r in git_remote_list(project_dir)}
+    if name not in existing:
+        git_remote_add(project_dir, name, url)
+        print(f"  Added remote '{name}'")
+
+    current_branch = git_current_branch(project_dir)
+    print(f"  Pushing '{current_branch}' to {name}...")
+    try:
+        output = git_push_set_upstream(project_dir, name, current_branch)
+        if output.strip():
+            print(output)
+        return True
+    except GitError as e:
+        err = str(e)
+        print(f"  Push failed: {err}")
+        hints = remotes.advice(url, name, remotes.classify_error(err))
+        for line in hints:
+            print(f"    {line}")
+        if not hints:
+            print("  Make sure the remote repository exists and is empty, then try again.")
+        print(f"  Then run: vit push --remote {name}")
+        return False
 
 
 def cmd_collab_setup(args):
     """Interactive wizard to set up collaboration with a remote repository."""
+    from . import remotes
+
     project_dir = _require_project()
 
     print("  Vit Collaboration Setup")
     print("  ─────────────────────────────────────")
-    print("  Tip: use the SSH URL from GitHub (git@github.com:user/repo.git),")
-    print("  not the HTTPS URL. SSH works without entering credentials every time.")
+    print("  Any Git server works: GitHub, Gitea, GitLab, one on your own network.")
+    print("  Create an empty repository there first (no README, no licence).")
     print()
 
-    # Check existing remotes
-    remotes = git_remote_list(project_dir)
-    if remotes:
-        print(f"  Existing remotes:")
-        for r in remotes:
-            print(f"    {r['name']}  {r['url']}")
+    found = git_remote_list(project_dir)
+    if found:
+        print("  Existing remotes:")
+        for r in found:
+            print(f"    {r['name']}  {remotes.display_url(r['url'])}")
         print()
 
-    url = input("  Remote URL (e.g. git@github.com:you/film.git): ").strip()
+    url = input("  Remote URL (e.g. https://gitea.example.com/you/film.git): ").strip()
     if not url:
         print("  Cancelled.")
         return
 
-    if url.startswith("https://"):
-        ssh_url = _https_to_ssh_url(url)
+    ssh_url = _https_to_ssh_url(url)
+    if ssh_url != url:
         print()
-        print("  Note: you entered an HTTPS URL. SSH is recommended to avoid auth issues.")
-        if ssh_url != url:
-            print(f"  SSH equivalent: {ssh_url}")
-            choice = input("  Switch to SSH URL? [Y/n]: ").strip().lower()
-            if choice != "n":
-                url = ssh_url
-                print(f"  Using SSH URL: {url}")
+        print("  GitHub doesn't take account passwords over HTTPS; SSH avoids the sign-in.")
+        print(f"  SSH equivalent: {ssh_url}")
+        choice = input("  Switch to SSH URL? [Y/n]: ").strip().lower()
+        if choice != "n":
+            url = ssh_url
+            print(f"  Using SSH URL: {url}")
         print()
 
-    remote_name = "origin"
-    if remotes:
-        remote_name = input("  Remote name [origin]: ").strip() or "origin"
+    taken = [r["name"] for r in found]
+    suggested = remotes.suggest_name(url, taken)
+    remote_name = suggested
+    if found:
+        remote_name = input(f"  Remote name [{suggested}]: ").strip() or suggested
 
     # Set identity if needed
     _ensure_git_identity(project_dir)
 
-    # Add remote if not already present
-    existing_names = {r["name"] for r in remotes}
-    if remote_name not in existing_names:
-        git_remote_add(project_dir, remote_name, url)
-        print(f"  Added remote '{remote_name}'")
-
-    # Push
-    current_branch = git_current_branch(project_dir)
-    print(f"  Pushing '{current_branch}' to {remote_name}...")
-    try:
-        output = git_push_set_upstream(project_dir, remote_name, current_branch)
-        if output.strip():
-            print(output)
-    except GitError as e:
-        err = str(e)
-        print(f"  Push failed: {err}")
-        if _is_github_auth_error(err):
-            _print_ssh_instructions(url, remote_name)
-        else:
-            print("  Make sure the remote repository exists and is empty, then try again.")
+    if not _setup_one_remote(project_dir, remote_name, url):
         return
+
+    # A second remote: typically a server on your network plus one online
+    print()
+    print("  Add a second remote? For example an online copy next to a local server.")
+    second = input("  URL (Enter to skip): ").strip()
+    if second:
+        taken = [r["name"] for r in git_remote_list(project_dir)]
+        suggested = remotes.suggest_name(second, taken)
+        second_name = input(f"  Remote name [{suggested}]: ").strip() or suggested
+        _setup_one_remote(project_dir, second_name, second)
+        print()
+        print("  'vit push' now sends to every remote; one being offline doesn't stop the others.")
 
     print()
     print("  Setup complete!")
     print(f"  Share this command with collaborators:")
-    print(f"    vit clone {url}")
+    print(f"    vit clone {remotes.display_url(url)}")
     print()
     print("  Each collaborator should:")
     print("    1. Run: vit clone <url>")
@@ -1189,14 +1215,16 @@ def main():
 
     # push
     p_push = subparsers.add_parser("push", help="Push to remote")
-    p_push.add_argument("--remote", default="origin", help="Remote name")
+    p_push.add_argument("--remote", help="Push to this remote only (default: every remote)")
     p_push.add_argument("--branch", help="Branch to push")
+    p_push.add_argument("-C", "--project-dir", help="Vit project (default: cwd or $VIT_PROJECT_DIR)")
     p_push.set_defaults(func=cmd_push)
 
     # pull
     p_pull = subparsers.add_parser("pull", help="Pull from remote")
-    p_pull.add_argument("--remote", default="origin", help="Remote name")
+    p_pull.add_argument("--remote", help="Remote name (default: the one this branch tracks, or origin)")
     p_pull.add_argument("--branch", help="Branch to pull")
+    p_pull.add_argument("-C", "--project-dir", help="Vit project (default: cwd or $VIT_PROJECT_DIR)")
     p_pull.set_defaults(func=cmd_pull)
 
     # snapshot
@@ -1289,8 +1317,16 @@ def main():
     p_remote_add = remote_sub.add_parser("add", help="Add a remote")
     p_remote_add.add_argument("name", help="Remote name (e.g. origin)")
     p_remote_add.add_argument("url", help="Remote URL")
+    p_remote_add.add_argument("--no-check", action="store_true",
+                              help="Don't test whether the remote answers")
+    p_remote_add.add_argument("-C", "--project-dir", help="Vit project (default: cwd or $VIT_PROJECT_DIR)")
 
     p_remote_list = remote_sub.add_parser("list", help="List remotes")
+
+    p_remote_check = remote_sub.add_parser(
+        "check", help="Test whether each remote answers and accepts the sign-in")
+    p_remote_check.add_argument("name", nargs="?", help="Check this remote only")
+    p_remote_check.add_argument("-C", "--project-dir", help="Vit project (default: cwd or $VIT_PROJECT_DIR)")
 
     p_remote_rm = remote_sub.add_parser("remove", help="Remove a remote")
     p_remote_rm.add_argument("name", help="Remote name to remove")
