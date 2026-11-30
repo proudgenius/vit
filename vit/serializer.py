@@ -455,6 +455,18 @@ def _export_fusion_comp(clip, item_id: str, project_dir: str) -> str:
     return ""
 
 
+def _left_offset(clip) -> int:
+    """Frames trimmed from the head of the clip's source.
+
+    Resolve's own titles (Text, Scroll, the basic lower thirds) have no
+    source and answer None; they start at 0.
+    """
+    try:
+        return int(clip.GetLeftOffset() or 0)
+    except (AttributeError, TypeError, ValueError):
+        return 0
+
+
 def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = False,
                             media_refs: str = "content",
                             capture_marks: bool = False,
@@ -493,8 +505,8 @@ def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = 
                     media_ref=media_ref,
                     record_start_frame=int(clip.GetStart()),
                     record_end_frame=int(clip.GetEnd()),
-                    source_start_frame=int(clip.GetLeftOffset()),
-                    source_end_frame=int(clip.GetLeftOffset()) + int(clip.GetDuration()),
+                    source_start_frame=_left_offset(clip),
+                    source_end_frame=_left_offset(clip) + int(clip.GetDuration()),
                     track_index=track_idx,
                     transform=_get_clip_transform(clip),
                     speed=_get_clip_speed(clip),
@@ -533,8 +545,8 @@ def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = 
                     media_ref=media_ref,
                     record_start_frame=int(clip.GetStart()),
                     record_end_frame=int(clip.GetEnd()),
-                    source_start_frame=int(clip.GetLeftOffset()),
-                    source_end_frame=int(clip.GetLeftOffset()) + int(clip.GetDuration()),
+                    source_start_frame=_left_offset(clip),
+                    source_end_frame=_left_offset(clip) + int(clip.GetDuration()),
                     track_index=track_idx,
                     transform=_get_clip_transform(clip),
                     speed=_get_clip_speed(clip),

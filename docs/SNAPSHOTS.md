@@ -164,6 +164,14 @@ line shows up, not only to the first.
   size changed is one change with `what: ["text"]` on the title's track, so
   a typo introduced on V3 fails a scope of `{"tracks": ["V2"]}`.
 
+Only Fusion titles can be read: Text+ and the templates under Titles >
+Fusion Titles. Resolve's own Text, Scroll and basic lower-third titles have
+no Fusion composition and the scripting API doesn't expose their text; they
+are recorded as a title with a place and a length, and `vit summary` shows
+`[title]` with nothing after it. Some templates hold the same line twice (a
+text tool and a linked copy used as a mask); both are listed, and both show
+in the diff when the line changes.
+
 Fields are matched by tool name, so renaming a tool in Fusion reads as one
 field removed and one added. A value driven by keyframes or an expression is
 recorded as it stands at the composition's current time. The first snapshot
@@ -377,7 +385,8 @@ The record is only as wide as the serializer. Not captured: effects and
 transitions (`effects.json` is always empty), audio fades and EQ, keyframes,
 speed ramps, clip markers (timeline markers are), whether a track is enabled
 or muted, the inside of a Fusion title other than its text fields (colours,
-layout, animation), Media Pool changes, project settings, and renders. The journal covers intent for those; a snapshot can't
+layout, animation), the text of Resolve's basic (non-Fusion) titles, Media
+Pool changes, project settings, and renders. The journal covers intent for those; a snapshot can't
 confirm the result.
 
 This is a record, not a rollback. To be able to go back, duplicate the

@@ -131,6 +131,21 @@ def test_item_round_trips_with_and_without_texts():
     assert VideoItem.from_dict(dict(base, texts=texts)).to_dict()["texts"] == texts
 
 
+def test_a_basic_title_has_no_source_offset_and_no_text_to_read(project_dir):
+    # Resolve's own Text, Scroll and lower-third titles are not Fusion titles:
+    # they report no composition and None for their source offset
+    project, timeline, _ = _edit()
+    timeline.GetItemListInTrack("video", 3).append(
+        MockTimelineItem(name="Text", start=S + 200, end=S + 350, left_offset=None,
+                         media_pool_item=None))
+    key = snapshot(project_dir, timeline, project, "first")["key"]
+    basic = _items(_cuts(project_dir, key))["Text"]
+    assert (basic["source_start_frame"], basic["source_end_frame"]) == (0, 150)
+    assert basic["item_type"] == "title" and "texts" not in basic
+    lines = summarize_timeline(project_dir, key).splitlines()
+    assert any(l.endswith("Text  [title]") for l in lines)
+
+
 # --- diff ----------------------------------------------------------------
 
 def test_diff_names_the_field_that_changed(project_dir):
