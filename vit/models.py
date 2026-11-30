@@ -233,6 +233,7 @@ class VideoItem:
     generator_name: str = ""
     fusion_comp_file: str = ""
     text_properties: Optional[TextProperties] = None
+    clip_color: str = ""    # Resolve's clip colour name ("Orange"); "" = none
 
     @property
     def is_generator(self) -> bool:
@@ -276,6 +277,8 @@ class VideoItem:
             d["fusion_comp_file"] = self.fusion_comp_file
         if self.text_properties:
             d["text_properties"] = self.text_properties.to_dict()
+        if self.clip_color:
+            d["clip_color"] = self.clip_color
         return d
 
     @classmethod
@@ -302,6 +305,7 @@ class VideoItem:
             generator_name=d.get("generator_name", ""),
             fusion_comp_file=d.get("fusion_comp_file", ""),
             text_properties=text_props,
+            clip_color=d.get("clip_color", ""),
         )
 
 
@@ -309,18 +313,27 @@ class VideoItem:
 class VideoTrack:
     index: int
     items: List[VideoItem] = field(default_factory=list)
+    name: str = ""          # track name as shown in Resolve; "" = not recorded
+    locked: bool = False    # track lock; only written when True
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "index": self.index,
             "items": [item.to_dict() for item in self.items],
         }
+        if self.name:
+            d["name"] = self.name
+        if self.locked:
+            d["locked"] = True
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "VideoTrack":
         return cls(
             index=d["index"],
             items=[VideoItem.from_dict(i) for i in d.get("items", [])],
+            name=d.get("name", ""),
+            locked=d.get("locked", False),
         )
 
 
@@ -333,6 +346,8 @@ class AudioItem:
     volume: float = 0.0
     pan: float = 0.0
     speed: SpeedChange = field(default_factory=SpeedChange)
+    clip_color: str = ""    # Resolve's clip colour name; "" = none
+    name: str = ""          # clip name; recorded by audit snapshots only
 
     def to_dict(self) -> dict:
         d = {
@@ -345,6 +360,10 @@ class AudioItem:
         }
         if self.speed.is_retimed:
             d["speed"] = self.speed.to_dict()
+        if self.clip_color:
+            d["clip_color"] = self.clip_color
+        if self.name:
+            d["name"] = self.name
         return d
 
     @classmethod
@@ -357,6 +376,8 @@ class AudioItem:
             volume=d.get("volume", 0.0),
             pan=d.get("pan", 0.0),
             speed=SpeedChange.from_dict(d["speed"]) if "speed" in d else SpeedChange(),
+            clip_color=d.get("clip_color", ""),
+            name=d.get("name", ""),
         )
 
 
@@ -364,18 +385,27 @@ class AudioItem:
 class AudioTrack:
     index: int
     items: List[AudioItem] = field(default_factory=list)
+    name: str = ""          # track name as shown in Resolve; "" = not recorded
+    locked: bool = False    # track lock; only written when True
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "index": self.index,
             "items": [item.to_dict() for item in self.items],
         }
+        if self.name:
+            d["name"] = self.name
+        if self.locked:
+            d["locked"] = True
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "AudioTrack":
         return cls(
             index=d["index"],
             items=[AudioItem.from_dict(i) for i in d.get("items", [])],
+            name=d.get("name", ""),
+            locked=d.get("locked", False),
         )
 
 

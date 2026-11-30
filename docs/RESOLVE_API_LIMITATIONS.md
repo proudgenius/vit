@@ -26,8 +26,10 @@ All return **static values only** — no keyframe data. Serialized in `cuts.json
 
 | Method | Exists? | Notes |
 |--------|---------|-------|
-| `GetProperty("Speed")` | **Yes** | 100.0 = normal, 200.0 = 2x, 50.0 = half |
-| `SetProperty("Speed", value)` | **Yes** | Set constant speed |
+| `GetSpeed()` | **Yes (21.x)** | Returns `{"Percentage": 50.0}`. The reliable way to read speed |
+| `SetSpeed({"Percentage": 50.0, "RippleTimeline": False})` | **Yes (21.x)** | Sets constant speed; without ripple the clip keeps its place and length |
+| `GetProperty("Speed")` | **Older builds only** | On 21.1.1 it answers `False` for every clip. Never read `False` as 0% |
+| `SetProperty("Speed", value)` | **Older builds only** | Fallback when `SetSpeed` is missing |
 | `GetProperty("RetimeProcess")` | **Yes** | 0=project, 1=nearest, 2=frame_blend, 3=optical_flow |
 | `SetProperty("RetimeProcess", value)` | **Yes** | Set retime interpolation |
 | `GetProperty("MotionEstimation")` | **Yes** | 0=project, 1..5 |
@@ -35,7 +37,7 @@ All return **static values only** — no keyframe data. Serialized in `cuts.json
 | Speed ramp / variable speed | **NO** | No API for speed curves/keyframes |
 | Freeze frame | **NO** | Use `SetProperty("Speed", 0)` but behavior undefined |
 
-**Current approach:** Serialize Speed, RetimeProcess, MotionEstimation per clip. Speed in `cuts.json` and `audio.json`. On restore, apply via `SetProperty("Speed", value)` after clips placed.
+**Current approach:** Serialize Speed, RetimeProcess, MotionEstimation per clip. Speed in `cuts.json` and `audio.json`, read with `GetSpeed()` and, failing that, the `Speed` property (ignoring a boolean answer). On restore, apply via `SetSpeed()` and, failing that, `SetProperty("Speed", value)` after clips placed.
 
 ## Color — Write-Only API
 
@@ -71,3 +73,33 @@ All return **static values only** — no keyframe data. Serialized in `cuts.json
 1. **Create** — `_create_fresh_timeline` creates new timeline with temp name, sets it current, waits for confirmation. Does NOT rename anything.
 2. **Populate** — `AppendToTimeline` runs while no `SetName` calls can interfere.
 3. **Rename** — Only AFTER all clips populated, rename old to `.vit-old` and new to original name.
+
+## Audio Level and Pan — Named AudioVolume / AudioPan
+
+Checked on Resolve 21.1.1: an audio clip answers `False` to
+`GetProperty("Volume")` and `GetProperty("Pan")`. The level (dB) is
+`AudioVolume` and the pan is `AudioPan`, for reading and for setting. (`Pan`
+on a *video* clip is the picture's horizontal position and works as before.)
+
+**Current approach:** read and write `AudioVolume` / `AudioPan`, with the
+short names as a fallback. Before this, every audio clip was recorded at
+0 dB, so level changes never showed up in a diff.
+
+## Track State — Only Readable for the Open Timeline
+
+Checked on Resolve 21.1.1: `GetIsTrackLocked()` and `GetIsTrackEnabled()`
+answer `False` for every track of a timeline that isn't the current one.
+`GetTrackName()` and each clip's `GetClipColor()` are correct either way.
+
+**Current approach:** an audit snapshot of a timeline that isn't open keeps
+the track locks from that timeline's last snapshot and says so
+(`locks_read: false`). Track enabled/muted state is not recorded at all.
+
+## Timecode Display — Fractional Frame Rates
+
+Resolve counts non-drop-frame timecode in the rounded rate: at 29.97 fps,
+frame 108000 is 01:00:00:00. Formatting with `int(fps)` (29) gives timecodes
+that drift by two minutes an hour.
+
+**Current approach:** `differ._timecode_base()` rounds the rate (30 for
+29.97, 24 for 23.976) wherever frames are shown as timecode.

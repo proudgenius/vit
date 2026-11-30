@@ -422,11 +422,7 @@ def _apply_audio_properties_only(timeline, audio_tracks: List[AudioTrack]) -> No
         for i, item in enumerate(track.items):
             if i >= len(clips):
                 break
-            try:
-                clips[i].SetProperty("Volume", item.volume)
-                clips[i].SetProperty("Pan", item.pan)
-            except (AttributeError, TypeError):
-                pass
+            _set_audio_levels(clips[i], item.volume, item.pan)
 
 
 def _apply_audio_tracks(timeline, media_pool, audio_tracks: List[AudioTrack],
@@ -464,11 +460,7 @@ def _apply_audio_tracks(timeline, media_pool, audio_tracks: List[AudioTrack],
             clips = timeline.GetItemListInTrack("audio", track.index)
             if clips:
                 placed_clip = clips[-1]
-                try:
-                    placed_clip.SetProperty("Volume", item.volume)
-                    placed_clip.SetProperty("Pan", item.pan)
-                except (AttributeError, TypeError):
-                    pass
+                _set_audio_levels(placed_clip, item.volume, item.pan)
 
 
 def _insert_fusion_item(timeline, item):
@@ -870,6 +862,21 @@ def _apply_generators(timeline, video_tracks: List[VideoTrack],
         print("")
 
 
+def _set_audio_levels(clip, volume: float, pan: float) -> None:
+    """Set an audio clip's level and pan.
+
+    Resolve's names are AudioVolume and AudioPan; the short names are tried
+    too, for builds (and test doubles) that use them.
+    """
+    for key, value in (("Volume", volume), ("Pan", pan)):
+        for name in ("Audio" + key, key):
+            try:
+                if clip.SetProperty(name, value):
+                    break
+            except (AttributeError, TypeError):
+                continue
+
+
 def _apply_speed(clip, speed: SpeedChange, item_id: str) -> None:
     """Apply speed/retime properties to a Resolve timeline item."""
     if not speed.is_retimed and speed.retime_process == 0 and speed.motion_estimation == 0:
@@ -888,10 +895,18 @@ def _apply_speed(clip, speed: SpeedChange, item_id: str) -> None:
             pass
 
     if speed.is_retimed:
+        # Current Resolve: SetSpeed(). The clip keeps its place and length on
+        # the timeline (no ripple), which is what the record holds.
+        try:
+            if clip.SetSpeed({"Percentage": speed.speed_percent, "RippleTimeline": False}):
+                return
+        except (AttributeError, TypeError):
+            pass
         try:
             result = clip.SetProperty("Speed", speed.speed_percent)
             if not result:
-                print(f"  Warning: SetProperty('Speed') returned False for {item_id}")
+                print(f"  Warning: could not set speed for {item_id} "
+                      "(SetSpeed and SetProperty('Speed') both refused)")
         except (AttributeError, TypeError) as e:
             print(f"  Warning: Could not set speed for {item_id}: {e}")
 

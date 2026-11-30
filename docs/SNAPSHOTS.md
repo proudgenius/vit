@@ -15,6 +15,8 @@ don't share files.
 | Clip IDs | Positional (`item_001_003`) | Resolve's unique item ID |
 | Media refs | SHA-256 of file contents | Hash of the file path (reads nothing) |
 | Colour | LUT + DRX per clip, every time | Metadata only; `--color` for the rest |
+| Clip colours, track locks | Not recorded | Recorded (see Marks) |
+| Rules and scope check | No | Yes (see Rules, Scope) |
 | Restores timelines | Yes (`checkout`, `merge`) | Never. Read-only |
 
 ## Requirements
@@ -39,8 +41,14 @@ vit snapshot -m "before trims" --timeline "Promo – rough cut v1"
 vit snapshot -m "tighten trims on V1" --journal call.json --json
 echo '{"tool": "run_script", "script": "..."}' | vit snapshot -m "..." --journal -
 
+# Say what the change was meant to touch; exit code 3 if it went outside
+vit snapshot -m "swap the orange shot" --expect '{"tracks": ["V2"], "range": [670, 783]}'
+
 # Full colour capture (switches to the Color page while it runs)
 vit snapshot -m "after grade" --color
+
+vit rules --init                    # write a starter rules.json
+vit rules "Promo – rough cut v1"    # check the last snapshot against it
 
 vit timelines                       # which timelines have snapshots
 vit diff --timeline "Promo – rough cut v1"        # disk vs last snapshot
@@ -80,7 +88,16 @@ With `--json`:
 - `commit` is `null` when nothing was committed. A journal entry is committed
   even if the timeline itself didn't change (`changed: false`), so a script
   that ran and did nothing is still on record.
-- `issues` comes from the validator (overlapping clips, orphaned references).
+- `issues` comes from the validator (overlapping clips, orphaned references),
+  from the project's rules (see Rules), and from the lock check (see Marks).
+- `changes` is the diff as data: one object per change, with `domain`, `kind`
+  (added / removed / changed), `tracks`, `start` and `end` (absolute timeline
+  frames), `name`, and `what` (position, source, transform, speed, color,
+  level, lock, grade, …). It is capped like the diff; `changes_total` is the
+  full count.
+- `scope` is there when `--expect` was given (see Scope).
+- `locks_read` is `false` when the timeline isn't the one open in Resolve
+  (see Marks).
 
 By default only the first 20 lines of the diff are returned, with per-domain
 counts in `counts` (`{"cuts": {"added": 2, "removed": 0, "changed": 1}}`),
@@ -94,9 +111,125 @@ left staged.
 
 1. `vit snapshot -m "before: <task>"`
 2. Make the change (RavenSeek `make_timeline`, a Resolve `run_script`, …).
-3. `vit snapshot -m "<what and why>" --journal <the call> --json`
-4. Check `domains_changed` and `diff` against what was intended. If they don't
-   match, stop and report.
+3. `vit snapshot -m "<what and why>" --journal <the call> --expect <what it was meant to touch> --json`
+4. If `scope.ok` is false (exit code 3), stop and report `scope.violations`.
+   Report anything in `issues` too.
+
+An orchestrating script can run this without reading a diff at all, which is
+the point when the thing making the change is a small model.
+
+## Marks: clip colours and track locks
+
+Editors mark things with clip colours ("orange means replace this") and
+protect things with track locks. Audit snapshots record both, so the record
+shows what was marked, when it was resolved, and what must not be touched.
+
+- Every clip's colour is in `cuts.json` / `audio.json` as `clip_color`, every
+  track's name as `name` and its lock as `locked`. Audio clips also get their
+  `name`, so a report can say which clip.
+- `vit diff` says `~ Marked 'C6360.MP4' on V2 at 01:00:22:10 Orange`,
+  `~ Cleared colour of …`, `~ A2 locked`.
+- `vit summary` shows `[Orange]` after a clip and `(locked)` after a track.
+- A change on a track that was locked in the previous snapshot is reported:
+  as a `[WARN] locked_track` issue always, and as a scope failure when
+  `--expect` is used (unless the expectation says `"allow_locked": true`,
+  for when the editor asked for exactly that).
+
+Resolve only reports track locks for the timeline that is open. Asked about
+any other timeline it says every track is unlocked. A snapshot of a timeline
+that isn't open (`--timeline NAME`) therefore keeps the locks from that
+timeline's last snapshot and returns `locks_read: false`. Clip colours and
+track names are read correctly either way.
+
+The branch/merge workflow doesn't record marks: its restore doesn't put them
+back.
+
+## Rules
+
+`rules.json` at the top of the record folder holds the editor's standing
+rules. Every snapshot checks the timeline against them and returns what it
+finds in `issues`; nothing is checked until the file exists. `vit rules
+--init` writes a starter, and the file is committed with the snapshots, so
+the rules have a history too.
+
+```json
+{
+  "default": {
+    "min_clip": {"tracks": ["V2"], "seconds": 3.0},
+    "no_repeats": {"tracks": ["V2"]},
+    "no_video_only": {"video": "V1", "audio": "A1"},
+    "no_gaps": {"tracks": ["V1", "V2"]},
+    "ends_together": {"track": "A2", "tolerance_frames": 2},
+    "duration": {"min_seconds": 120, "max_seconds": 180},
+    "unresolved_colors": ["Orange", "Lime"],
+    "banned": [{"name": "C9912.MP4", "reason": "third-party logo"}]
+  },
+  "timelines": {
+    "*Promo*": {"duration": {"max_seconds": 30}},
+    "*_9x16": {"min_clip": null}
+  }
+}
+```
+
+| Rule | Flags |
+|---|---|
+| `min_clip` | A clip on the listed tracks shorter than `seconds` (or `frames`) |
+| `no_repeats` | The same source clip used twice on the listed tracks. `"by": "range"` only flags overlapping parts of it |
+| `no_video_only` | A clip on `video` with no clip at the same place on `audio`: picture with no sound |
+| `no_gaps` | A stretch with no picture on any of the listed tracks |
+| `ends_together` | The audio `track` (the music) ending before or after the picture, beyond `tolerance_frames` |
+| `duration` | The timeline running under `min_seconds` or over `max_seconds` |
+| `unresolved_colors` | Clips still carrying a review colour (a warning) |
+| `banned` | A clip by `name` (wildcards allowed), optionally only a `source` range `[in, out]` of it, with a `reason` |
+
+`default` applies to every timeline. Each `timelines` entry whose pattern
+matches the timeline's name or key is laid over it, in file order, and `null`
+switches a rule off. Any rule can carry `"severity": "warning"`. An unknown
+rule name is an error, reported in `issues`, so a typo can't silently disable
+a rule.
+
+`vit rules [timeline]` runs the same checks on the last snapshot without
+taking a new one. `--strict` (on `rules` and on `snapshot`) exits with code 4
+when a rule or the validator reports an error.
+
+## Scope
+
+`--expect` states what a change was meant to touch. The snapshot is taken and
+committed either way, because it is the record of what happened; the verdict
+comes back as `scope`, and the CLI exits with code 3 when it fails.
+
+```json
+{"domains": ["cuts"], "tracks": ["V2"], "range": [670, 783], "max_changes": 2}
+```
+
+| Key | Meaning |
+|---|---|
+| `domains` | Only these domains may change |
+| `tracks` | Only these tracks may change |
+| `untouched_tracks` | These tracks must not change |
+| `range` | `[start, end]`: every change must lie inside it. Numbers are frames from the timeline's start; strings are timecodes |
+| `max_changes` | At most this many changes |
+| `allow_locked` | `true` permits changes on locked tracks |
+
+All keys are optional and an unknown key is an error. Markers and metadata
+have no track, so `tracks` doesn't restrict them; `domains` does.
+
+```json
+"scope": {
+  "ok": false,
+  "changes": 3,
+  "outside": 1,
+  "violations": [
+    "changed song.wav on A2 at 01:00:00:00 (level): audio was not meant to change; not on V2; that track is locked"
+  ]
+}
+```
+
+Each change that went out of bounds gets one line saying every way it did.
+Replacing a clip counts as two changes (one removed, one added); the grade
+record that comes and goes with a clip is not counted separately. The first
+snapshot of a timeline has nothing to compare with, and returns `"ok": null`.
+The expectation and its verdict are stored in the journal entry.
 
 ## MCP server
 
@@ -106,7 +239,7 @@ doesn't exist yet.
 
 | Tool | Does |
 |---|---|
-| `snapshot` | Record a timeline from Resolve; returns the commit, domains changed with counts, and the first diff lines, as plain text. Takes `message`, and optionally `timeline`, `journal`, `links`, `color`, `max_lines` |
+| `snapshot` | Record a timeline from Resolve; returns the commit, domains changed with counts, the first diff lines, `scope: ok` or `scope: FAILED` when `expect` was given, and one `issue:` line per rule or validator finding, as plain text. Takes `message`, and optionally `timeline`, `journal`, `links`, `expect`, `color`, `max_lines` |
 | `summary` | One line per clip from the last snapshot; `ref` for an older one |
 | `history` | One line per change, newest first |
 | `diff` | Changes between a commit (`ref`) and the last snapshot |
@@ -201,6 +334,8 @@ timelines/
     links.json            # clip id -> outside references (see Links)
 journal/
   <UTC time>-<slug>.json  # {time, message, timeline, timeline_key, entry}
+                          # plus {expect, scope} when --expect was given
+rules.json                # the editor's rules (see Rules); optional
 ```
 
 `<key>` is the timeline's unique ID in Resolve, so renaming a timeline keeps
@@ -211,8 +346,9 @@ join to any other tool that knows footage by path.
 
 The record is only as wide as the serializer. Not captured: effects and
 transitions (`effects.json` is always empty), audio fades and EQ, keyframes,
-speed ramps, clip markers (timeline markers are), Media Pool changes, project
-settings, and renders. The journal covers intent for those; a snapshot can't
+speed ramps, clip markers (timeline markers are), whether a track is enabled
+or muted, the contents of a Fusion title beyond its first text field, Media
+Pool changes, project settings, and renders. The journal covers intent for those; a snapshot can't
 confirm the result.
 
 This is a record, not a rollback. To be able to go back, duplicate the

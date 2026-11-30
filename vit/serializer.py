@@ -148,19 +148,32 @@ def _get_clip_transform(clip) -> Transform:
 def _get_clip_speed(clip) -> SpeedChange:
     """Extract speed/retime properties from a Resolve timeline item.
 
-    Resolve exposes constant speed via GetProperty("Speed") as a percentage
-    (100.0 = normal). Variable speed ramps are NOT accessible via the API.
+    Constant speed is a percentage (100.0 = normal). Current Resolve gives it
+    as GetSpeed() -> {"Percentage": 50.0}; asked for the "Speed" property it
+    answers False, which must not be read as 0%. Older builds answer the
+    property, so that is the fallback. Variable speed ramps are NOT accessible
+    via the API.
     """
     speed_pct = 100.0
     retime_process = 0
     motion_est = 0
 
+    known = False
     try:
-        val = clip.GetProperty("Speed")
-        if val is not None:
-            speed_pct = float(val)
+        got = clip.GetSpeed()
+        if isinstance(got, dict) and got.get("Percentage") is not None \
+                and not isinstance(got["Percentage"], bool):
+            speed_pct = float(got["Percentage"])
+            known = True
     except (AttributeError, TypeError, ValueError):
         pass
+    if not known:
+        try:
+            val = clip.GetProperty("Speed")
+            if val is not None and not isinstance(val, bool):
+                speed_pct = float(val)
+        except (AttributeError, TypeError, ValueError):
+            pass
 
     try:
         val = clip.GetProperty("RetimeProcess")
@@ -190,6 +203,47 @@ def _get_clip_enabled(clip) -> bool:
         return bool(val) if val is not None else True
     except (AttributeError, TypeError):
         return True
+
+
+def _audio_level(clip, key: str) -> float:
+    """An audio clip's level ("Volume", in dB) or pan.
+
+    Resolve names these AudioVolume and AudioPan; asked for "Volume" or "Pan",
+    an audio clip answers False. The short names are kept as a fallback.
+    """
+    for name in ("Audio" + key, key):
+        try:
+            value = clip.GetProperty(name)
+        except (AttributeError, TypeError):
+            continue
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
+def _get_clip_color(clip) -> str:
+    """Clip colour name ("Orange", "Tan", ...), or "" when the clip has none."""
+    try:
+        return str(clip.GetClipColor() or "")
+    except (AttributeError, TypeError):
+        return ""
+
+
+def _track_marks(timeline, track_type: str, track_idx: int) -> Tuple[str, bool]:
+    """A track's name and lock state. ("", False) when the API can't say."""
+    try:
+        name = str(timeline.GetTrackName(track_type, track_idx) or "")
+    except (AttributeError, TypeError):
+        name = ""
+    try:
+        locked = bool(timeline.GetIsTrackLocked(track_type, track_idx))
+    except (AttributeError, TypeError):
+        locked = False
+    return name, locked
 
 
 def _is_generator_clip(clip) -> bool:
@@ -340,7 +394,8 @@ def _export_fusion_comp(clip, item_id: str, project_dir: str) -> str:
 
 
 def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = False,
-                            media_refs: str = "content") -> Tuple[List[VideoTrack], Dict[str, Asset]]:
+                            media_refs: str = "content",
+                            capture_marks: bool = False) -> Tuple[List[VideoTrack], Dict[str, Asset]]:
     """Extract video tracks and build asset manifest."""
     video_tracks = []
     assets = {}
@@ -348,9 +403,11 @@ def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = 
 
     for track_idx in range(1, track_count + 1):
         items = []
+        t_name, t_locked = (_track_marks(timeline, "video", track_idx)
+                            if capture_marks else ("", False))
         clips = timeline.GetItemListInTrack("video", track_idx)
         if not clips:
-            video_tracks.append(VideoTrack(index=track_idx))
+            video_tracks.append(VideoTrack(index=track_idx, name=t_name, locked=t_locked))
             continue
 
         for i, clip in enumerate(clips):
@@ -423,24 +480,30 @@ def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = 
                     clip_enabled=_get_clip_enabled(clip),
                 )
 
+            if capture_marks:
+                video_item.clip_color = _get_clip_color(clip)
             items.append(video_item)
 
-        video_tracks.append(VideoTrack(index=track_idx, items=items))
+        video_tracks.append(VideoTrack(index=track_idx, items=items,
+                                       name=t_name, locked=t_locked))
 
     return video_tracks, assets
 
 
 def _serialize_audio_tracks(timeline, stable_ids: bool = False,
-                            media_refs: str = "content") -> List[AudioTrack]:
+                            media_refs: str = "content",
+                            capture_marks: bool = False) -> List[AudioTrack]:
     """Extract audio tracks from Resolve timeline."""
     audio_tracks = []
     track_count = timeline.GetTrackCount("audio")
 
     for track_idx in range(1, track_count + 1):
         items = []
+        t_name, t_locked = (_track_marks(timeline, "audio", track_idx)
+                            if capture_marks else ("", False))
         clips = timeline.GetItemListInTrack("audio", track_idx)
         if not clips:
-            audio_tracks.append(AudioTrack(index=track_idx))
+            audio_tracks.append(AudioTrack(index=track_idx, name=t_name, locked=t_locked))
             continue
 
         for i, clip in enumerate(clips):
@@ -455,13 +518,17 @@ def _serialize_audio_tracks(timeline, stable_ids: bool = False,
                 media_ref=media_ref,
                 start_frame=int(clip.GetStart()),
                 end_frame=int(clip.GetEnd()),
-                volume=float(clip.GetProperty("Volume") or 0.0),
-                pan=float(clip.GetProperty("Pan") or 0.0),
+                volume=_audio_level(clip, "Volume"),
+                pan=_audio_level(clip, "Pan"),
                 speed=_get_clip_speed(clip),
             )
+            if capture_marks:
+                audio_item.clip_color = _get_clip_color(clip)
+                audio_item.name = str(clip.GetName() or "")
             items.append(audio_item)
 
-        audio_tracks.append(AudioTrack(index=track_idx, items=items))
+        audio_tracks.append(AudioTrack(index=track_idx, items=items,
+                                       name=t_name, locked=t_locked))
 
     return audio_tracks
 
@@ -960,7 +1027,8 @@ def _serialize_metadata(timeline, project) -> TimelineMetadata:
 def serialize_timeline(timeline, project, project_dir: str,
                        resolve_app=None, stable_ids: bool = False,
                        media_refs: str = "content",
-                       capture_grades: bool = True) -> Timeline:
+                       capture_grades: bool = True,
+                       capture_marks: bool = False) -> Timeline:
     """Serialize a DaVinci Resolve timeline into domain-split JSON files.
 
     Args:
@@ -975,13 +1043,20 @@ def serialize_timeline(timeline, project, project_dir: str,
         media_refs: "content" (hash the file) or "path" (hash the path only).
         capture_grades: Export a LUT/DRX per clip. False records colour
                     metadata only and leaves Resolve's page and playhead alone.
+        capture_marks: Also record what editors use to talk to each other and
+                    to an assistant: each clip's colour, each track's name
+                    and lock, and audio clips' names (so a report can say
+                    which clip). Off by default: the restore path doesn't put
+                    them back, so the branch/merge workflow leaves them out.
 
     Returns:
         Timeline dataclass with all extracted data
     """
     video_tracks, assets = _serialize_video_tracks(timeline, project_dir,
-                                                   stable_ids, media_refs)
-    audio_tracks = _serialize_audio_tracks(timeline, stable_ids, media_refs)
+                                                   stable_ids, media_refs,
+                                                   capture_marks)
+    audio_tracks = _serialize_audio_tracks(timeline, stable_ids, media_refs,
+                                           capture_marks)
     color_grades = _serialize_color(timeline, video_tracks, project,
                                     project_dir, resolve_app, stable_ids,
                                     capture_grades)

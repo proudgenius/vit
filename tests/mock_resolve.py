@@ -47,8 +47,10 @@ class MockTimelineItem:
         properties=None,
         num_nodes=1,
         node_labels=None,
+        clip_color="",
     ):
         self._name = name
+        self._clip_color = clip_color
         self._start = start
         self._end = end
         self._left_offset = left_offset
@@ -98,6 +100,19 @@ class MockTimelineItem:
 
     def SetProperty(self, prop, value):
         self._properties[prop] = value
+        return True
+
+    # Clip colour: Resolve returns "" for a clip with no colour
+    def GetClipColor(self):
+        return self._clip_color
+
+    def SetClipColor(self, color):
+        self._clip_color = color
+        return True
+
+    def ClearClipColor(self):
+        self._clip_color = ""
+        return True
 
     # Color node methods (undocumented but working in most Resolve versions)
     def GetNumNodes(self):
@@ -139,6 +154,23 @@ class MockTimeline:
         }
         self._start_timecode = "01:00:00:00"
         self._uid = _next_uid("tl")
+        self._track_names = {}   # {("video", 2): "B-roll"}
+        self._track_locks = {}   # {("audio", 2): True}
+
+    def GetTrackName(self, track_type, index):
+        default = f"{'Video' if track_type == 'video' else 'Audio'} {index}"
+        return self._track_names.get((track_type, index), default)
+
+    def SetTrackName(self, track_type, index, name):
+        self._track_names[(track_type, index)] = name
+        return True
+
+    def GetIsTrackLocked(self, track_type, index):
+        return self._track_locks.get((track_type, index), False)
+
+    def SetTrackLock(self, track_type, index, locked):
+        self._track_locks[(track_type, index)] = bool(locked)
+        return True
 
     def GetUniqueId(self):
         return self._uid

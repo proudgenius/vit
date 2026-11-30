@@ -43,8 +43,16 @@ these instead of scripting Resolve to list the timeline.
 Around every change you make to a timeline (with RavenSeek's make_timeline, a \
 Resolve script, or anything else): `snapshot` before, make the change, `snapshot` \
 after with a message saying what and why, and with `journal` set to the call you \
-made. Check `domains_changed` and `diff` against what you meant to do. If they \
-don't match, stop and tell the user.
+made. Say what the change was meant to touch in `expect` (for example \
+{"tracks": ["V2"], "range": [670, 783]}): the reply then starts its verdict with \
+`scope: ok` or `scope: FAILED`. On FAILED, stop and tell the user. Without \
+`expect`, check `changed` and the diff against what you meant to do yourself.
+
+The record also keeps each clip's colour and each track's lock, the way an \
+editor marks things: `summary` shows them as [Orange] and (locked). A change on \
+a track that was locked comes back as an issue. Lines starting `issue:` come \
+from the validator and from the project's own rules (rules.json: minimum shot \
+length, repeated clips, picture without sound, and so on); report them.
 
 When you build a timeline from a script or an edit list, pass `links` so each \
 clip keeps its scene and line: every entry needs `path` plus `frames` {in, out} \
@@ -86,6 +94,17 @@ TOOLS = [
                     "description": "Ties clips to outside references. Each entry: `path`, "
                                    "`frames` {in, out} or `start_seconds`/`end_seconds`, "
                                    "a short `ref`, and anything else worth keeping.",
+                },
+                "expect": {
+                    "type": "object",
+                    "description": "What this change was meant to touch. The reply then "
+                                   "says `scope: ok` or `scope: FAILED` with each change "
+                                   "that went outside it. Keys, all optional: `domains` "
+                                   "([\"cuts\"]), `tracks` ([\"V2\"]), `untouched_tracks` "
+                                   "([\"V1\", \"A2\"]), `range` ([start, end] in frames "
+                                   "from the timeline's start, or timecodes), "
+                                   "`max_changes`. Changes on a track the editor locked "
+                                   "always fail unless `allow_locked` is true.",
                 },
                 "color": {"type": "boolean",
                           "description": "Also export a LUT/DRX per clip. Switches Resolve "
@@ -188,6 +207,7 @@ def _tool_snapshot(project_dir: str, args: dict, connect) -> str:
         project_dir, timeline, project, args.get("message", ""),
         resolve_app=resolve, color=bool(args.get("color")),
         journal=args.get("journal"), links=args.get("links"),
+        expect=args.get("expect"),
     )
     # Plain text, not JSON: it is what the assistant reads, so every token counts
     lines = [f"timeline: {result['timeline']}",
@@ -211,6 +231,16 @@ def _tool_snapshot(project_dir: str, args: dict, connect) -> str:
         if l["unmatched"]:
             line += f"; no clip for entries {l['unmatched']} (counted from 0)"
         lines.append(line)
+    scope = result.get("scope")
+    if scope:
+        if scope["ok"] is None:
+            lines.append("scope: not checked (first snapshot of this timeline)")
+        elif scope["ok"]:
+            lines.append(f"scope: ok ({scope['changes']} changes, all as expected)")
+        else:
+            lines.append(f"scope: FAILED ({scope['outside']} of {scope['changes']} changes "
+                         "outside what was expected). Stop and report.")
+            lines += [f"  x {v}" for v in scope["violations"]]
     for issue in result["issues"]:
         lines.append(f"issue: {issue}")
     return "\n".join(lines)

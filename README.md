@@ -183,6 +183,16 @@ vit summary "Promo – rough cut v1"          # one line per clip
 vit log --timeline "Promo – rough cut v1"   # one line per change
 ```
 
+Snapshots also record the editor's marks (clip colours, track locks), check
+the timeline against the project's own rules, and can verify that a change
+stayed where it was meant to:
+
+```bash
+vit rules --init                            # starter rules.json: min shot length, no repeats, ...
+vit snapshot -m "swap the orange shot on V2" \
+    --expect '{"tracks": ["V2"], "range": [670, 783]}'   # exit code 3 if anything else changed
+```
+
 Needs Resolve Studio with external scripting set to Local. See [docs/SNAPSHOTS.md](docs/SNAPSHOTS.md).
 
 ## Project Structure

@@ -386,17 +386,19 @@ def cmd_snapshot(args):
 
     project_dir = _require_project(args.project_dir)
     try:
-        if args.journal == "-" and args.links == "-":
-            raise OSError("Only one of --journal and --links can read stdin.")
+        if [args.journal, args.links, args.expect].count("-") > 1:
+            raise OSError("Only one of --journal, --links and --expect can read stdin.")
         journal = _read_journal_arg(args.journal)
         links = _read_journal_arg(args.links)
+        expect = _read_expect_arg(args.expect)
         resolve = connect()
         project = current_project(resolve)
         timeline = find_timeline(project, args.timeline)
         result = snapshot(
             project_dir, timeline, project, args.message,
             resolve_app=resolve, color=args.color, journal=journal,
-            links=links,
+            links=links, expect=expect,
+            rules=False if args.no_rules else None,
         )
     except (ResolveConnectionError, SnapshotError, OSError) as e:
         if args.json:
@@ -412,12 +414,24 @@ def cmd_snapshot(args):
     # Drop the "Timeline:" header; the caller already has the name
     shown = "\n".join(l for l in shown.splitlines() if not l.startswith("  Timeline:"))
 
+    scope = result.get("scope")
+    errors = [i for i in result["issues"] if i.startswith("[ERROR]")]
+    # 3: the change went outside what was expected. 4: --strict and a rule or
+    # validation error. The snapshot is committed either way: it is the record.
+    exit_code = 3 if scope and scope["ok"] is False else 4 if args.strict and errors else 0
+
     if args.json:
         result["counts"] = counts
         result["diff"] = shown if result["changed"] else ""
         result["diff_lines"] = total if result["changed"] else 0
         result["diff_truncated"] = cut
+        # The list of changes is capped like the diff; its length is always given
+        result["changes_total"] = len(result["changes"])
+        if not args.full and args.max_lines > 0:
+            result["changes"] = result["changes"][:args.max_lines]
         print(json.dumps(result, indent=2))
+        if exit_code:
+            sys.exit(exit_code)
         return
 
     print(f"  Timeline: {result['timeline']}  ({result['key']})")
@@ -441,8 +455,84 @@ def cmd_snapshot(args):
         print(f"  Links: {l['matched']} of {l['given']} matched a clip")
         if l["unmatched"]:
             print(f"  ! No clip for link entries: {l['unmatched']}")
+    if scope:
+        if scope["ok"] is None:
+            print(f"  Scope: not checked. {scope.get('note', '')}")
+        elif scope["ok"]:
+            print(f"  Scope: ok ({scope['changes']} change{'s' if scope['changes'] != 1 else ''}, "
+                  "all as expected)")
+        else:
+            print(f"  Scope: FAILED ({scope['outside']} of {scope['changes']} "
+                  "changes outside what was expected)")
+            for v in scope["violations"]:
+                print(f"    x {v}")
+    if result["rules"]["file"]:
+        n = result["rules"]["issues"]
+        print(f"  Rules: {result['rules']['file']}, {n} issue{'s' if n != 1 else ''}")
     for issue in result["issues"]:
         print(f"  ! {issue}")
+    if exit_code:
+        sys.exit(exit_code)
+
+
+def _read_expect_arg(value: Optional[str]):
+    """Load --expect: inline JSON, a JSON file, or '-' for stdin."""
+    if not value:
+        return None
+    if value == "-":
+        text = sys.stdin.read()
+    elif value.lstrip().startswith("{"):
+        text = value
+    else:
+        with open(value) as f:
+            text = f.read()
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise OSError(f"--expect is not valid JSON: {e}")
+
+
+def cmd_rules(args):
+    """Check the last snapshot of a timeline against the project's rules."""
+    from .rules import RulesError, check_rules, load_rules, write_starter
+    from .snapshot import SnapshotError, read_index, resolve_key, timeline_root
+    from .validator import format_issues
+
+    project_dir = _require_project(args.project_dir)
+    if args.init:
+        path, written = write_starter(project_dir)
+        print(f"  {'Wrote' if written else 'Already there:'} {path}")
+        if written:
+            print("  Edit it to match your tracks, then snapshot: every snapshot checks it.")
+        return
+    try:
+        index = read_index(project_dir)
+        if args.timeline:
+            key = resolve_key(project_dir, args.timeline)
+        elif len(index) == 1:
+            key = next(iter(index))
+        else:
+            raise SnapshotError("Say which timeline: " + ", ".join(
+                f"'{v.get('name')}'" for v in index.values()) + "."
+                if index else "No snapshots yet. Run 'vit snapshot -m \"...\"'.")
+        name = index.get(key, {}).get("name", "")
+        rule_set = load_rules(project_dir, name, key)
+        if rule_set is None:
+            print("  No rules.json in this project. 'vit rules --init' writes a starter.")
+            return
+        issues = check_rules(timeline_root(project_dir, key), rule_set)
+    except (SnapshotError, RulesError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+    if args.json:
+        print(json.dumps([{"severity": i.severity, "rule": i.category.split(":", 1)[-1],
+                           "message": i.message, "details": i.details} for i in issues],
+                         indent=2))
+    else:
+        print(f"  Timeline: {name}  ({len(rule_set)} rule{'s' if len(rule_set) != 1 else ''})")
+        print(format_issues(issues))
+    if args.strict and any(i.severity == "error" for i in issues):
+        sys.exit(4)
 
 
 def cmd_summary(args):
@@ -1017,7 +1107,22 @@ def cmd_uninstall_resolve(args):
         print("  No vit scripts found in Resolve.")
 
 
+def _utf8_output() -> None:
+    """Write UTF-8 whatever the console's code page is.
+
+    Diffs use "→" and "–". On Windows, output piped to a script or a file is
+    encoded in the ANSI code page (cp1252), which has no "→": printing a diff
+    raised UnicodeEncodeError. A reader of piped output gets UTF-8 instead.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main():
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="vit",
         description="Git for Video Editing — version control timeline metadata",
@@ -1108,12 +1213,31 @@ def main():
     p_snap.add_argument("--links", metavar="FILE",
                         help="JSON list tying clips to outside references "
                              "(script lines, clip ids); '-' reads stdin")
+    p_snap.add_argument("--expect", metavar="JSON",
+                        help="What the change was meant to touch, e.g. "
+                             "'{\"tracks\": [\"V2\"], \"range\": [670, 783]}'; "
+                             "a file, or '-' for stdin. Exit code 3 if it went outside")
+    p_snap.add_argument("--no-rules", action="store_true",
+                        help="Don't check the project's rules.json")
+    p_snap.add_argument("--strict", action="store_true",
+                        help="Exit code 4 if a rule or the validator reports an error")
     p_snap.add_argument("--json", action="store_true", help="Print the result as JSON")
     p_snap.add_argument("--max-lines", type=int, default=20,
                         help="Diff lines to print (default: 20)")
     p_snap.add_argument("--full", action="store_true", help="Print the whole diff")
     p_snap.add_argument("-C", "--project-dir", help="Vit project (default: cwd or $VIT_PROJECT_DIR)")
     p_snap.set_defaults(func=cmd_snapshot)
+
+    # rules
+    p_rules = subparsers.add_parser(
+        "rules", help="Check a snapshotted timeline against the project's rules.json")
+    p_rules.add_argument("timeline", nargs="?", help="Timeline name or key")
+    p_rules.add_argument("--init", action="store_true", help="Write a starter rules.json")
+    p_rules.add_argument("--json", action="store_true", help="Print the issues as JSON")
+    p_rules.add_argument("--strict", action="store_true",
+                         help="Exit code 4 if any rule reports an error")
+    p_rules.add_argument("-C", "--project-dir", help="Vit project (default: cwd or $VIT_PROJECT_DIR)")
+    p_rules.set_defaults(func=cmd_rules)
 
     # setup
     p_setup = subparsers.add_parser(

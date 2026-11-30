@@ -153,3 +153,49 @@ timeline/grades/
   }
 }
 ```
+
+## Fields recorded by audit snapshots only
+
+`vit snapshot` adds a few optional fields. They are left out when empty, and
+the branch/merge workflow never writes them.
+
+`timeline/cuts.json` and `timeline/audio.json`, per track:
+
+```json
+{ "index": 2, "name": "B-roll", "locked": true, "items": [] }
+```
+
+Per video item and per audio item:
+
+```json
+{ "clip_color": "Orange" }
+```
+
+Per audio item, so a report can name the clip:
+
+```json
+{ "name": "ES_Song.wav" }
+```
+
+## rules.json
+
+At the top of the vit project. See [SNAPSHOTS.md](SNAPSHOTS.md#rules) for
+what each rule checks.
+
+```json
+{
+  "default": {
+    "min_clip": {"tracks": ["V2"], "seconds": 3.0},
+    "no_repeats": {"tracks": ["V2"], "by": "clip"},
+    "no_video_only": {"video": "V1", "audio": "A1"},
+    "no_gaps": {"tracks": ["V1", "V2"]},
+    "ends_together": {"track": "A2", "tolerance_frames": 2},
+    "duration": {"min_seconds": 120, "max_seconds": 180},
+    "unresolved_colors": ["Orange", "Lime"],
+    "banned": [{"name": "C9912.MP4", "source": [5900, 6100], "reason": "third-party logo"}]
+  },
+  "timelines": {
+    "*_9x16": {"min_clip": null}
+  }
+}
+```

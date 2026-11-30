@@ -37,6 +37,8 @@ from typing import Dict, List, Optional, Tuple
 from .core import GitError, _run, git_config_get, git_init, git_show_file
 from .differ import _frames_to_timecode, format_diff
 from .json_writer import _write_json, read_json
+from .rules import RULES_FILE, RulesError, check_rules, load_rules
+from .scope import ScopeError, check_expect, list_changes, locked_track_changes
 from .serializer import serialize_timeline
 from .validator import validate_project
 
@@ -275,8 +277,13 @@ def apply_links(project_dir: str, key: str, entries: Optional[List[dict]] = None
 
 
 def write_journal(project_dir: str, message: str, timeline_name: str, key: str,
-                  entry) -> str:
-    """Write one journal entry. Returns its path relative to the project."""
+                  entry, expect: Optional[dict] = None,
+                  scope: Optional[dict] = None) -> str:
+    """Write one journal entry. Returns its path relative to the project.
+
+    `expect` (what the change was meant to touch) and `scope` (whether it
+    did) are stored beside the entry when an expectation was given.
+    """
     now = datetime.now(timezone.utc)
     journal_dir = os.path.join(project_dir, JOURNAL_DIR)
     base = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{_slug(message, 40)}"
@@ -286,13 +293,17 @@ def write_journal(project_dir: str, message: str, timeline_name: str, key: str,
         rel = f"{JOURNAL_DIR}/{base}-{n}.json"
         n += 1
     os.makedirs(journal_dir, exist_ok=True)
-    _write_json(os.path.join(project_dir, rel), {
+    record = {
         "time": now.isoformat(timespec="seconds"),
         "message": message,
         "timeline": timeline_name,
         "timeline_key": key,
         "entry": entry,
-    })
+    }
+    if expect is not None:
+        record["expect"] = expect
+        record["scope"] = scope
+    _write_json(os.path.join(project_dir, rel), record)
     return rel
 
 
@@ -313,6 +324,21 @@ def _commit(project_dir: str, message: str, paths: List[str]) -> Optional[str]:
     return _run(["rev-parse", "--short", "HEAD"], cwd=project_dir).stdout.strip()
 
 
+def _keep_locks(root: str, last_recorded: Dict[str, dict]) -> None:
+    """Overwrite the track locks just written with the ones recorded before."""
+    for domain, rel, tracks_key in (("cuts", DOMAIN_FILES["cuts"], "video_tracks"),
+                                    ("audio", DOMAIN_FILES["audio"], "audio_tracks")):
+        path = os.path.join(root, rel)
+        data = read_json(path)
+        before = {t.get("index"): bool(t.get("locked"))
+                  for t in (last_recorded or {}).get(domain, {}).get(tracks_key, [])}
+        for track in data.get(tracks_key, []):
+            track.pop("locked", None)
+            if before.get(track.get("index")):
+                track["locked"] = True
+        _write_json(path, data)
+
+
 def ensure_project(project_dir: str) -> bool:
     """Make `project_dir` a vit project if it isn't one. Returns True if it was created."""
     if os.path.isdir(os.path.join(project_dir, ".vit")):
@@ -329,7 +355,8 @@ def ensure_project(project_dir: str) -> bool:
 
 def snapshot(project_dir: str, timeline, project, message: str,
              resolve_app=None, color: bool = False, journal=None,
-             links: Optional[List[dict]] = None) -> dict:
+             links: Optional[List[dict]] = None,
+             expect: Optional[dict] = None, rules=None) -> dict:
     """Record a timeline's current state and commit it.
 
     Args:
@@ -342,14 +369,30 @@ def snapshot(project_dir: str, timeline, project, message: str,
         journal: Any JSON-serialisable record of what was asked for (a tool
             call's arguments, a script's text), committed with the snapshot.
         links: Outside references to attach to clips; see apply_links().
+        expect: What this change was meant to touch; see scope.check_expect().
+            The snapshot is recorded either way; the answer is in "scope".
+        rules: A rule set to check instead of the project's rules.json, or
+            False to check none. See rules.py.
 
     Returns a dict: timeline, key, commit (None if nothing was committed),
-    changed (did the timeline itself change), domains_changed, diff, issues
-    (from the validator), journal (path of the entry, if one was given), links
-    (how many of the given links found their clip, if any were given).
+    changed (did the timeline itself change), domains_changed, diff, changes
+    (the same as data: one dict per change), issues (from the validator and
+    the project's rules, plus a warning for anything changed on a track that
+    was locked), locks_read (False when the timeline isn't the one open in
+    Resolve: track locks can't be read then and are kept from the last
+    snapshot), rules (which file was checked and how many issues it found),
+    scope (only with `expect`: ok, violations), journal (path of the entry, if
+    one was given), links (how many of the given links found their clip, if
+    any were given).
     """
     if not message or not message.strip():
         raise SnapshotError("A snapshot needs a message.")
+    if expect is not None:
+        # Fail before touching anything if the expectation is malformed
+        try:
+            check_expect([], expect, {})
+        except ScopeError as e:
+            raise SnapshotError(str(e))
 
     if color:
         current = project.GetCurrentTimeline()
@@ -363,43 +406,101 @@ def snapshot(project_dir: str, timeline, project, message: str,
     root = timeline_root(project_dir, key)
     os.makedirs(root, exist_ok=True)
 
+    # Resolve only reports track locks for the timeline that is open: asked
+    # about any other, it says every track is unlocked. For those, keep the
+    # locks from the last snapshot instead of recording a false "unlocked".
+    try:
+        open_timeline = project.GetCurrentTimeline()
+    except (AttributeError, TypeError):
+        open_timeline = None
+    locks_read = open_timeline is not None and timeline_key(open_timeline) == key
+    last_recorded = None if locks_read else load_domains(project_dir, key)
+
     serialize_timeline(
         timeline, project, root,
         resolve_app=resolve_app if color else None,
         stable_ids=True,
         media_refs="path",
         capture_grades=color,
+        capture_marks=True,
     )
+    if not locks_read:
+        _keep_locks(root, last_recorded)
     _update_index(project_dir, key, timeline, project)
     if links is not None and not isinstance(links, list):
         raise SnapshotError("Links must be a list of entries.")
     link_result = apply_links(project_dir, key, links)
 
-    try:
-        diff_text, domains_changed = diff_timeline(project_dir, key, "HEAD")
-    except (GitError, ValueError):
-        diff_text, domains_changed = "", []
-
     name = timeline.GetName() or ""
+    new_files = load_domains(project_dir, key)
+    try:
+        old_files = load_domains(project_dir, key, "HEAD")
+    except (GitError, ValueError):
+        old_files = None
+    if old_files is None:
+        old_files, diff_text, domains_changed, changes = {}, "", [], []
+    else:
+        domains_changed = [d for d in DOMAIN_FILES
+                           if old_files.get(d, {}) != new_files.get(d, {})]
+        diff_text = format_diff(old_files, new_files, timeline_name=name)
+        changes = list_changes(old_files, new_files)
+
+    issues = [str(i) for i in validate_project(root)]
+    fps = float(new_files.get("metadata", {}).get("frame_rate") or 24.0)
+    for c in locked_track_changes(changes, old_files):
+        track = next(t for t in c["tracks"])
+        where = f" at {_frames_to_timecode(c['start'], fps)}" if c["start"] is not None else ""
+        issues.append(f"[WARN] locked_track: {c['kind']} '{c['name']}' on {track}{where}; "
+                      f"{track} was locked in the last snapshot")
+
+    rules_info = {"file": None, "issues": 0}
+    try:
+        if rules is None:
+            rule_set = load_rules(project_dir, name, key)
+            if rule_set is not None:
+                rules_info["file"] = RULES_FILE
+        else:
+            rule_set = rules or None
+        rule_issues = check_rules(root, rule_set)
+    except RulesError as e:
+        rule_issues = []
+        issues.append(f"[ERROR] rules: {e}")
+    rules_info["issues"] = len(rule_issues)
+    issues += [str(i) for i in rule_issues]
+
+    scope = None
+    if expect is not None:
+        scope = check_expect(changes, expect, new_files.get("metadata", {}), old_files)
+
     paths = [f"{TIMELINES_DIR}/{key}", f"{TIMELINES_DIR}/{INDEX_FILE}"]
+    if os.path.isfile(os.path.join(project_dir, RULES_FILE)):
+        paths.append(RULES_FILE)
     journal_rel = None
-    if journal is not None:
-        journal_rel = write_journal(project_dir, message, name, key, journal)
+    if journal is not None or expect is not None:
+        # What was asked for, what it was meant to touch, and whether it did
+        journal_rel = write_journal(project_dir, message, name, key, journal,
+                                    expect=expect, scope=scope)
         paths.append(journal_rel)
 
     commit = _commit(project_dir, message.strip(), paths)
 
-    return {
+    result = {
         "timeline": name,
         "key": key,
         "commit": commit,
         "changed": bool(domains_changed),
         "domains_changed": domains_changed,
         "diff": diff_text,
-        "issues": [str(i) for i in validate_project(root)],
+        "changes": changes,
+        "issues": issues,
+        "locks_read": locks_read,
+        "rules": rules_info,
         "journal": journal_rel,
         "links": link_result if links is not None else None,
     }
+    if scope is not None:
+        result["scope"] = scope
+    return result
 
 
 # --- Compact views: cheap for an assistant to read ----------------------
@@ -478,14 +579,26 @@ def summarize_timeline(project_dir: str, key: str, ref: Optional[str] = None,
         head += f"  [at {ref}]"
     lines = [head]
 
+    def track_head(prefix, track):
+        head = f"{prefix}{track.get('index')}"
+        # Resolve's own default names ("Video 1") say nothing; show renamed tracks only
+        default = f"{'Video' if prefix == 'V' else 'Audio'} {track.get('index')}"
+        if track.get("name") and track["name"] not in (head, default):
+            head += f" {track['name']}"
+        if track.get("locked"):
+            head += " (locked)"
+        return head
+
     for track in video:
         items = track.get("items", [])
         if not items:
             continue
-        lines.append(f"V{track.get('index')}")
+        lines.append(track_head("V", track))
         for i in items:
             line = (f"  {tc(i['record_start_frame'])}–{tc(i['record_end_frame'])}  "
                     f"{i.get('name', '')}")
+            if i.get("clip_color"):
+                line += f"  [{i['clip_color']}]"
             if i.get("item_type", "media") != "media":
                 text = (i.get("text_properties") or {}).get("styled_text", "")
                 line += f"  [{i['item_type']}" + (f': "{text}"' if text else "") + "]"
@@ -506,12 +619,17 @@ def summarize_timeline(project_dir: str, key: str, ref: Optional[str] = None,
         if not items:
             continue
         if not audio:
-            lines.append(f"A{track.get('index')}  {len(items)} clips")
+            marked = sum(1 for i in items if i.get("clip_color"))
+            lines.append(f"{track_head('A', track)}  {len(items)} clips"
+                         + (f", {marked} marked" if marked else ""))
             continue
-        lines.append(f"A{track.get('index')}")
+        lines.append(track_head("A", track))
         for i in items:
-            lines.append(f"  {tc(i['start_frame'])}–{tc(i['end_frame'])}  "
-                         f"vol {i.get('volume', 0.0):g} dB  pan {i.get('pan', 0.0):g}")
+            line = (f"  {tc(i['start_frame'])}–{tc(i['end_frame'])}  "
+                    f"vol {i.get('volume', 0.0):g} dB  pan {i.get('pan', 0.0):g}")
+            if i.get("clip_color"):
+                line += f"  [{i['clip_color']}]"
+            lines.append(line)
 
     if markers:
         # Marker frames count from the timeline's start; clip frames don't

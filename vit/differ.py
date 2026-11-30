@@ -13,11 +13,21 @@ from .models import (
 )
 
 
+def _timecode_base(fps: float) -> int:
+    """Frames per timecode second: 30 for 29.97, 24 for 23.976 (non-drop-frame)."""
+    return max(1, int(round(float(fps or 24.0))))
+
+
 def _frames_to_timecode(frames: int, fps: float = 24.0) -> str:
-    """Convert frame number to HH:MM:SS:FF timecode."""
+    """Convert frame number to HH:MM:SS:FF timecode.
+
+    Fractional rates count in their rounded base, as Resolve's non-drop-frame
+    timecode does: at 29.97 fps frame 108000 is 01:00:00:00.
+    """
     total_frames = int(frames)
-    ff = total_frames % int(fps)
-    total_seconds = total_frames // int(fps)
+    base = _timecode_base(fps)
+    ff = total_frames % base
+    total_seconds = total_frames // base
     ss = total_seconds % 60
     total_minutes = total_seconds // 60
     mm = total_minutes % 60
@@ -37,9 +47,37 @@ def _frames_to_duration(frames: int, fps: float = 24.0) -> str:
     return f"{minutes}m{secs:.0f}s"
 
 
+def _diff_track_marks(old_tracks: list, new_tracks: list, prefix: str) -> List[str]:
+    """Lines for track locks and renames (recorded by audit snapshots only)."""
+    lines = []
+    old_by_index = {t.get("index"): t for t in old_tracks}
+    for track in new_tracks:
+        before = old_by_index.get(track.get("index"))
+        if before is None:
+            continue
+        label = f"{prefix}{track.get('index')}"
+        if bool(before.get("locked")) != bool(track.get("locked")):
+            lines.append(f"  ~ {label} {'locked' if track.get('locked') else 'unlocked'}")
+        # A track with no recorded name is one snapshotted before names were kept
+        if before.get("name") and track.get("name") and before["name"] != track["name"]:
+            lines.append(f"  ~ {label} renamed '{before['name']}' → '{track['name']}'")
+    return lines
+
+
+def _diff_clip_color(old_item: dict, new_item: dict, label: str) -> List[str]:
+    """One line when a clip's colour changed: the editor's (or assistant's) mark."""
+    old_c = old_item.get("clip_color", "")
+    new_c = new_item.get("clip_color", "")
+    if old_c == new_c:
+        return []
+    if new_c:
+        return [f"  ~ Marked {label} {new_c}" + (f" (was {old_c})" if old_c else "")]
+    return [f"  ~ Cleared colour of {label} (was {old_c})"]
+
+
 def diff_cuts(old: dict, new: dict, fps: float = 24.0) -> List[str]:
     """Diff cuts.json and return human-readable lines."""
-    lines = []
+    lines = _diff_track_marks(old.get("video_tracks", []), new.get("video_tracks", []), "V")
 
     old_items = {}
     for track in old.get("video_tracks", []):
@@ -58,8 +96,9 @@ def diff_cuts(old: dict, new: dict, fps: float = 24.0) -> List[str]:
             dur = _frames_to_duration(
                 item["record_end_frame"] - item["record_start_frame"], fps
             )
+            mark = f" [{item['clip_color']}]" if item.get("clip_color") else ""
             lines.append(
-                f"  + Added clip '{item['name']}' on V{item['track_index']} at {tc} ({dur})"
+                f"  + Added clip '{item['name']}' on V{item['track_index']} at {tc} ({dur}){mark}"
             )
 
     # Removed clips
@@ -170,6 +209,12 @@ def diff_cuts(old: dict, new: dict, fps: float = 24.0) -> List[str]:
         if old_en != new_en:
             state = "enabled" if new_en else "disabled"
             lines.append(f"  ~ clip '{new_item['name']}': {state}")
+
+        # Clip colour (the review mark)
+        where = _frames_to_timecode(new_item["record_start_frame"], fps)
+        lines.extend(_diff_clip_color(
+            old_item, new_item,
+            f"'{new_item['name']}' on V{new_item['track_index']} at {where}"))
 
         # Check speed changes
         lines.extend(_diff_speed(old_item, new_item, new_item["name"]))
@@ -383,7 +428,7 @@ def diff_color(old: dict, new: dict) -> List[str]:
 
 def diff_audio(old: dict, new: dict, fps: float = 24.0) -> List[str]:
     """Diff audio.json and return human-readable lines."""
-    lines = []
+    lines = _diff_track_marks(old.get("audio_tracks", []), new.get("audio_tracks", []), "A")
 
     old_items = {}
     for track in old.get("audio_tracks", []):
@@ -406,6 +451,7 @@ def diff_audio(old: dict, new: dict, fps: float = 24.0) -> List[str]:
                         f"  ~ audio '{item_id}': {key} {old_item.get(key)} → {item.get(key)}"
                     )
             lines.extend(_diff_speed(old_item, item, item_id))
+            lines.extend(_diff_clip_color(old_item, item, f"audio '{item_id}'"))
 
     for item_id in old_items:
         if item_id not in new_items:
