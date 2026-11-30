@@ -27,6 +27,42 @@ class MockMediaPoolItem:
         return self._props.get(prop, "")
 
 
+class MockFusionTool:
+    """Mock a tool in a Fusion composition (a Text+ node, a Merge, ...)."""
+
+    def __init__(self, reg_id="TextPlus", name="Text1", inputs=None):
+        self._reg_id = reg_id
+        self._name = name
+        self._inputs = dict(inputs or {})
+
+    def GetAttrs(self):
+        return {"TOOLS_RegID": self._reg_id, "TOOLS_Name": self._name}
+
+    def GetInput(self, name, time=None):
+        return self._inputs.get(name)
+
+    def SetInput(self, name, value, time=None):
+        self._inputs[name] = value
+
+
+class MockFusionComp:
+    """Mock a Fusion composition. GetToolList returns {1.0: tool, ...} as Fusion does."""
+
+    def __init__(self, tools=None):
+        self._tools = list(tools or [])
+
+    def GetToolList(self, selected=False, reg_id=None):
+        tools = [t for t in self._tools if reg_id is None or t._reg_id == reg_id]
+        return {float(n): t for n, t in enumerate(tools, 1)}
+
+    def AddTool(self, tool):
+        self._tools.append(tool)
+        return tool
+
+    def RemoveTool(self, name):
+        self._tools = [t for t in self._tools if t._name != name]
+
+
 class MockTimelineItem:
     """Mock a clip on the timeline.
 
@@ -48,9 +84,11 @@ class MockTimelineItem:
         num_nodes=1,
         node_labels=None,
         clip_color="",
+        fusion_comps=None,
     ):
         self._name = name
         self._clip_color = clip_color
+        self._fusion_comps = list(fusion_comps or [])
         self._start = start
         self._end = end
         self._left_offset = left_offset
@@ -100,6 +138,22 @@ class MockTimelineItem:
 
     def SetProperty(self, prop, value):
         self._properties[prop] = value
+        return True
+
+    # Fusion compositions on the clip (a title has one; indexes start at 1)
+    def GetFusionCompCount(self):
+        return len(self._fusion_comps)
+
+    def GetFusionCompByIndex(self, index):
+        if 1 <= index <= len(self._fusion_comps):
+            return self._fusion_comps[index - 1]
+        return None
+
+    def ExportFusionComp(self, path, index):
+        if not 1 <= index <= len(self._fusion_comps):
+            return False
+        with open(path, "w") as f:
+            f.write("Composition {}\n")
         return True
 
     # Clip colour: Resolve returns "" for a clip with no colour

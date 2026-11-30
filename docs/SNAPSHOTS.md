@@ -144,6 +144,35 @@ track names are read correctly either way.
 The branch/merge workflow doesn't record marks: its restore doesn't put them
 back.
 
+## Title text
+
+A Fusion title is rarely one line: a lower third has a name and a role, an end
+card a headline, a button and a phone number. Audit snapshots record every
+text field of every clip that has a Fusion composition, so a change to any
+line shows up, not only to the first.
+
+- Each such clip gets `texts` in `cuts.json`: one entry per Text+ (or Text3D)
+  tool, with the tool's name, its `text`, and its `font`, `style` and `size`,
+  sorted by tool name. Tools inside a title template's group are included. A
+  clip with more than one composition gets `comp` on each entry.
+- `vit diff` names the field:
+  `~ Text of 'Lower Third' on V3 at 01:00:01:00: Role "DESIGN CONSULTANT" → "SENIOR DESIGN CONSULTANT"`,
+  and likewise `Name font …`, `Name size …`, `added text field …`,
+  `removed text field …`. A line break in the text is shown as ` / `.
+- `vit summary` shows every line: `[title: "JANE DOE" | "DESIGN CONSULTANT"]`.
+- In a change list (`--expect`, the MCP reply) a title whose words, font or
+  size changed is one change with `what: ["text"]` on the title's track, so
+  a typo introduced on V3 fails a scope of `{"tracks": ["V2"]}`.
+
+Fields are matched by tool name, so renaming a tool in Fusion reads as one
+field removed and one added. A value driven by keyframes or an expression is
+recorded as it stands at the composition's current time. The first snapshot
+after upgrading adds `texts` to titles recorded before; that is not reported
+as a change.
+
+The branch/merge workflow keeps `text_properties` (the first text field) and
+the title's `.comp` file, which is what its restore uses.
+
 ## Rules
 
 `rules.json` at the top of the record folder holds the editor's standing
@@ -347,8 +376,8 @@ join to any other tool that knows footage by path.
 The record is only as wide as the serializer. Not captured: effects and
 transitions (`effects.json` is always empty), audio fades and EQ, keyframes,
 speed ramps, clip markers (timeline markers are), whether a track is enabled
-or muted, the contents of a Fusion title beyond its first text field, Media
-Pool changes, project settings, and renders. The journal covers intent for those; a snapshot can't
+or muted, the inside of a Fusion title other than its text fields (colours,
+layout, animation), Media Pool changes, project settings, and renders. The journal covers intent for those; a snapshot can't
 confirm the result.
 
 This is a record, not a rollback. To be able to go back, duplicate the

@@ -23,9 +23,16 @@ def _write_json(filepath: str, data: dict) -> None:
         f.write("\n")
 
 
-def write_cuts(project_dir: str, video_tracks: List[VideoTrack]) -> None:
-    """Write timeline/cuts.json."""
+def write_cuts(project_dir: str, video_tracks: List[VideoTrack],
+               title_texts: bool = False) -> None:
+    """Write timeline/cuts.json.
+
+    title_texts marks a file whose items carry `texts` wherever a clip has a
+    Fusion composition, so a reader can tell "no text" from "not recorded".
+    """
     data = {"video_tracks": [t.to_dict() for t in video_tracks]}
+    if title_texts:
+        data["title_texts"] = True
     _write_json(os.path.join(project_dir, "timeline", "cuts.json"), data)
 
 
@@ -65,7 +72,7 @@ def write_manifest(project_dir: str, assets: Dict[str, Asset]) -> None:
 
 def write_timeline(project_dir: str, timeline: Timeline) -> None:
     """Write all domain-split JSON files for a complete timeline."""
-    write_cuts(project_dir, timeline.video_tracks)
+    write_cuts(project_dir, timeline.video_tracks, timeline.title_texts)
     write_color(project_dir, timeline.color_grades)
     write_audio(project_dir, timeline.audio_tracks)
     write_effects(project_dir, timeline.effects)

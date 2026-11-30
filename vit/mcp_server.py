@@ -50,7 +50,10 @@ made. Say what the change was meant to touch in `expect` (for example \
 
 The record also keeps each clip's colour and each track's lock, the way an \
 editor marks things: `summary` shows them as [Orange] and (locked). A change on \
-a track that was locked comes back as an issue. Lines starting `issue:` come \
+a track that was locked comes back as an issue. Every text field of a Fusion \
+title is kept too: `summary` shows them all, and the diff names the field whose \
+words changed, so after writing a title, read it back here and compare it with \
+what you meant to write. Lines starting `issue:` come \
 from the validator and from the project's own rules (rules.json: minimum shot \
 length, repeated clips, picture without sound, and so on); report them.
 

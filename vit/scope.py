@@ -18,7 +18,7 @@ cuts.json. Frames in an expectation count from the start of the timeline
 
 from typing import Dict, List, Optional
 
-from .differ import _frames_to_timecode, _timecode_base
+from .differ import _frames_to_timecode, _timecode_base, item_texts, text_changes
 
 # Fields of a video item, grouped by what an editor would call the change
 _CUT_FIELDS = (
@@ -122,6 +122,9 @@ def list_changes(old_files: Dict[str, dict], new_files: Dict[str, dict]) -> List
                             "id": item_id, "name": item.get("name", ""), "what": ["clip"]})
             continue
         what = _what_changed(old, item, _CUT_FIELDS)
+        if "text" not in what and text_changes(item_texts(old_cuts, old),
+                                               item_texts(new_cuts, item)):
+            what.append("text")
         if what:
             tracks = [f"V{old['track_index']}"]
             if item["track_index"] != old["track_index"]:

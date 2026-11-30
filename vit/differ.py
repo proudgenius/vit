@@ -75,6 +75,76 @@ def _diff_clip_color(old_item: dict, new_item: dict, label: str) -> List[str]:
     return [f"  ~ Cleared colour of {label} (was {old_c})"]
 
 
+def quote_text(text: str, limit: int = 80) -> str:
+    """A title's text on one line, in quotes: line breaks as ' / ', long text cut."""
+    flat = " / ".join(part.strip() for part in str(text).splitlines() if part.strip())
+    if len(flat) > limit:
+        flat = flat[:limit - 1].rstrip() + "…"
+    return f'"{flat}"'
+
+
+def item_texts(cuts: dict, item: dict) -> Optional[List[dict]]:
+    """The text fields recorded for a clip, or None if they weren't recorded.
+
+    A cuts file marked `title_texts` lists them on every clip that has a
+    Fusion composition, so there a clip without the key has no text ([]).
+    In an older file the key is simply missing, which says nothing.
+    """
+    if "texts" in item:
+        return item.get("texts") or []
+    return [] if cuts.get("title_texts") else None
+
+
+def text_changes(old_texts: Optional[List[dict]],
+                 new_texts: Optional[List[dict]]) -> List[str]:
+    """What changed between two lists of text fields, one phrase each.
+
+    Fields are matched by tool name (and composition). Empty when either
+    side wasn't recorded.
+    """
+    if old_texts is None or new_texts is None:
+        return []
+
+    def keyed(texts):
+        return {(t.get("comp", 1), t.get("tool", "")): t for t in texts}
+
+    before, after = keyed(old_texts), keyed(new_texts)
+    out = []
+    for key, t in after.items():
+        label = t.get("tool") or "text"
+        if key not in before:
+            out.append(f"added text field {label} {quote_text(t.get('text', ''))}")
+            continue
+        o = before[key]
+        if o.get("text", "") != t.get("text", ""):
+            out.append(f"{label} {quote_text(o.get('text', ''))} → {quote_text(t.get('text', ''))}")
+        old_font = " ".join(x for x in (o.get("font"), o.get("style")) if x)
+        new_font = " ".join(x for x in (t.get("font"), t.get("style")) if x)
+        if old_font != new_font:
+            out.append(f"{label} font {old_font or 'none'} → {new_font or 'none'}")
+        if o.get("size") != t.get("size"):
+            out.append(f"{label} size {o.get('size')} → {t.get('size')}")
+    for key, o in before.items():
+        if key not in after:
+            out.append(f"removed text field {o.get('tool') or 'text'} {quote_text(o.get('text', ''))}")
+    return out
+
+
+def _diff_texts(old: dict, new: dict, old_item: dict, new_item: dict, label: str) -> List[str]:
+    """Lines for a title whose words, font or size changed."""
+    old_texts, new_texts = item_texts(old, old_item), item_texts(new, new_item)
+    if old_texts is not None and new_texts is not None:
+        return [f"  ~ Text of {label}: {phrase}" for phrase in text_changes(old_texts, new_texts)]
+    if "texts" in old_item or "texts" in new_item:
+        return []   # recorded on one side only: nothing to compare
+    # The branch workflow keeps one text field per title
+    old_text = (old_item.get("text_properties") or {}).get("styled_text", "")
+    new_text = (new_item.get("text_properties") or {}).get("styled_text", "")
+    if old_text != new_text:
+        return [f"  ~ Text of {label}: {quote_text(old_text)} → {quote_text(new_text)}"]
+    return []
+
+
 def diff_cuts(old: dict, new: dict, fps: float = 24.0) -> List[str]:
     """Diff cuts.json and return human-readable lines."""
     lines = _diff_track_marks(old.get("video_tracks", []), new.get("video_tracks", []), "V")
@@ -218,6 +288,11 @@ def diff_cuts(old: dict, new: dict, fps: float = 24.0) -> List[str]:
 
         # Check speed changes
         lines.extend(_diff_speed(old_item, new_item, new_item["name"]))
+
+        # Title text, every field
+        lines.extend(_diff_texts(
+            old, new, old_item, new_item,
+            f"'{new_item['name']}' on V{new_item['track_index']} at {where}"))
 
     return lines
 

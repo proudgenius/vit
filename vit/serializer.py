@@ -366,6 +366,68 @@ def _extract_text_properties(clip) -> Optional[TextProperties]:
     return None
 
 
+_TEXT_TOOLS = ("TextPlus", "Text3D")
+
+
+def _tool_input(tool, name: str):
+    try:
+        return tool.GetInput(name)
+    except (AttributeError, TypeError):
+        return None
+
+
+def _extract_texts(clip) -> Optional[List[dict]]:
+    """Every text field in a clip's Fusion compositions.
+
+    A title template usually holds several Text+ tools (name, role, a second
+    line); `_extract_text_properties` only reads the first one it meets. This
+    reads them all, including those inside a template's group, as
+    {"tool", "text", "font", "style", "size"} sorted by tool name, with
+    "comp" added when the clip has more than one composition.
+
+    Returns None for a clip with no Fusion composition, [] for one with a
+    composition but no text tool. A value driven by keyframes or an
+    expression is read as it stands at the composition's current time.
+    """
+    try:
+        comp_count = int(clip.GetFusionCompCount() or 0)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if comp_count < 1:
+        return None
+
+    texts = []
+    for comp_index in range(1, comp_count + 1):
+        try:
+            comp = clip.GetFusionCompByIndex(comp_index)
+            tools = (comp.GetToolList(False) or {}) if comp else {}
+        except (AttributeError, TypeError):
+            continue
+        if not isinstance(tools, dict):
+            continue
+        for tool in tools.values():
+            try:
+                attrs = tool.GetAttrs() or {}
+            except (AttributeError, TypeError):
+                continue
+            if attrs.get("TOOLS_RegID") not in _TEXT_TOOLS:
+                continue
+            entry = {"tool": str(attrs.get("TOOLS_Name") or ""),
+                     "text": str(_tool_input(tool, "StyledText") or "")}
+            for key, name in (("font", "Font"), ("style", "Style")):
+                value = _tool_input(tool, name)
+                if value:
+                    entry[key] = str(value)
+            size = _tool_input(tool, "Size")
+            if isinstance(size, (int, float)) and not isinstance(size, bool) and size > 0:
+                entry["size"] = round(float(size), 4)
+            if comp_count > 1:
+                entry["comp"] = comp_index
+            texts.append(entry)
+    texts.sort(key=lambda t: (t.get("comp", 1), t["tool"]))
+    return texts
+
+
 def _export_fusion_comp(clip, item_id: str, project_dir: str) -> str:
     """Export the Fusion composition for a generator clip.
 
@@ -395,7 +457,8 @@ def _export_fusion_comp(clip, item_id: str, project_dir: str) -> str:
 
 def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = False,
                             media_refs: str = "content",
-                            capture_marks: bool = False) -> Tuple[List[VideoTrack], Dict[str, Asset]]:
+                            capture_marks: bool = False,
+                            capture_texts: bool = False) -> Tuple[List[VideoTrack], Dict[str, Asset]]:
     """Extract video tracks and build asset manifest."""
     video_tracks = []
     assets = {}
@@ -482,6 +545,8 @@ def _serialize_video_tracks(timeline, project_dir: str = "", stable_ids: bool = 
 
             if capture_marks:
                 video_item.clip_color = _get_clip_color(clip)
+            if capture_texts:
+                video_item.texts = _extract_texts(clip)
             items.append(video_item)
 
         video_tracks.append(VideoTrack(index=track_idx, items=items,
@@ -1028,7 +1093,8 @@ def serialize_timeline(timeline, project, project_dir: str,
                        resolve_app=None, stable_ids: bool = False,
                        media_refs: str = "content",
                        capture_grades: bool = True,
-                       capture_marks: bool = False) -> Timeline:
+                       capture_marks: bool = False,
+                       capture_texts: bool = False) -> Timeline:
     """Serialize a DaVinci Resolve timeline into domain-split JSON files.
 
     Args:
@@ -1048,13 +1114,17 @@ def serialize_timeline(timeline, project, project_dir: str,
                     and lock, and audio clips' names (so a report can say
                     which clip). Off by default: the restore path doesn't put
                     them back, so the branch/merge workflow leaves them out.
+        capture_texts: Also record every text field of each clip's Fusion
+                    compositions (a title template has several), so a change
+                    to any line of a title shows up. Off by default: the
+                    restore path brings a title back from its .comp file.
 
     Returns:
         Timeline dataclass with all extracted data
     """
     video_tracks, assets = _serialize_video_tracks(timeline, project_dir,
                                                    stable_ids, media_refs,
-                                                   capture_marks)
+                                                   capture_marks, capture_texts)
     audio_tracks = _serialize_audio_tracks(timeline, stable_ids, media_refs,
                                            capture_marks)
     color_grades = _serialize_color(timeline, video_tracks, project,
@@ -1071,6 +1141,7 @@ def serialize_timeline(timeline, project, project_dir: str,
         effects={},
         markers=markers,
         assets=assets,
+        title_texts=capture_texts,
     )
 
     write_timeline(project_dir, tl)

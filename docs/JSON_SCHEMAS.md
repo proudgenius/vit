@@ -177,6 +177,26 @@ Per audio item, so a report can name the clip:
 { "name": "ES_Song.wav" }
 ```
 
+Per video item that has a Fusion composition, every text field in it, sorted
+by tool name (`[]` when the composition has no text; `comp` is added when the
+clip has more than one composition):
+
+```json
+{
+  "texts": [
+    { "tool": "Name", "text": "JANE DOE", "font": "Open Sans", "style": "Bold", "size": 0.08 },
+    { "tool": "Role", "text": "DESIGN CONSULTANT", "font": "Open Sans", "style": "Regular", "size": 0.045 }
+  ]
+}
+```
+
+and at the top of `timeline/cuts.json`, to say that text fields were read
+(so an item without `texts` has none, rather than "not recorded"):
+
+```json
+{ "title_texts": true, "video_tracks": [] }
+```
+
 ## rules.json
 
 At the top of the vit project. See [SNAPSHOTS.md](SNAPSHOTS.md#rules) for

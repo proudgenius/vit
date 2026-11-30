@@ -234,6 +234,10 @@ class VideoItem:
     fusion_comp_file: str = ""
     text_properties: Optional[TextProperties] = None
     clip_color: str = ""    # Resolve's clip colour name ("Orange"); "" = none
+    # Every text field in the clip's Fusion compositions:
+    # [{"tool": "Name", "text": "JANE DOE", "font": ..., "style": ..., "size": ...}].
+    # None = not recorded; [] = has a composition with no text in it.
+    texts: Optional[List[dict]] = None
 
     @property
     def is_generator(self) -> bool:
@@ -279,6 +283,8 @@ class VideoItem:
             d["text_properties"] = self.text_properties.to_dict()
         if self.clip_color:
             d["clip_color"] = self.clip_color
+        if self.texts is not None:
+            d["texts"] = self.texts
         return d
 
     @classmethod
@@ -306,6 +312,7 @@ class VideoItem:
             fusion_comp_file=d.get("fusion_comp_file", ""),
             text_properties=text_props,
             clip_color=d.get("clip_color", ""),
+            texts=d.get("texts"),
         )
 
 
@@ -676,3 +683,5 @@ class Timeline:
     effects: dict = field(default_factory=dict)
     markers: List[Marker] = field(default_factory=list)
     assets: Dict[str, Asset] = field(default_factory=dict)
+    # True when every clip's Fusion text fields were read (see VideoItem.texts)
+    title_texts: bool = False

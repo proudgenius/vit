@@ -101,6 +101,7 @@ It is far smaller than the JSON behind it, which makes it the right thing for an
 - **A history per timeline.** Each timeline is filed under its unique ID in Resolve, so "rough cut v1", "v2" and "v3" don't overwrite each other, and renaming a timeline keeps its history.
 - **Diffs that mean something.** Clips are identified by Resolve's own ID, so inserting one clip reads as "one added, the rest moved". Moves, trims, slips, renames, level changes and colour changes are each reported as what they are.
 - **Your marks.** Clip colours, track names and track locks are recorded. A change on a track that was locked comes back as an issue.
+- **Title text.** Every text field of a Fusion title is recorded (a lower third's name and role, an end card's headline and phone number), so a change to any line shows in the diff.
 - **Your rules.** An optional `rules.json` is checked on every snapshot.
 - **A scope check.** `--expect` says what a change was meant to touch, and the snapshot says whether it stayed inside.
 - **A journal.** `--journal` stores the tool call or script that made the change next to the result.

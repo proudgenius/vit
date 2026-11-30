@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
 from .core import GitError, _run, git_config_get, git_init, git_show_file
-from .differ import _frames_to_timecode, format_diff
+from .differ import _frames_to_timecode, format_diff, quote_text
 from .json_writer import _write_json, read_json
 from .rules import RULES_FILE, RulesError, check_rules, load_rules
 from .scope import ScopeError, check_expect, list_changes, locked_track_changes
@@ -423,6 +423,7 @@ def snapshot(project_dir: str, timeline, project, message: str,
         media_refs="path",
         capture_grades=color,
         capture_marks=True,
+        capture_texts=True,
     )
     if not locks_read:
         _keep_locks(root, last_recorded)
@@ -599,11 +600,17 @@ def summarize_timeline(project_dir: str, key: str, ref: Optional[str] = None,
                     f"{i.get('name', '')}")
             if i.get("clip_color"):
                 line += f"  [{i['clip_color']}]"
+            shown = " | ".join(quote_text(t.get("text", ""))
+                               for t in i.get("texts") or [] if t.get("text"))
             if i.get("item_type", "media") != "media":
-                text = (i.get("text_properties") or {}).get("styled_text", "")
-                line += f"  [{i['item_type']}" + (f': "{text}"' if text else "") + "]"
+                if not shown and "texts" not in i:
+                    text = (i.get("text_properties") or {}).get("styled_text", "")
+                    shown = quote_text(text) if text else ""
+                line += f"  [{i['item_type']}" + (f": {shown}" if shown else "") + "]"
             else:
                 line += f"  src {i.get('source_start_frame')}–{i.get('source_end_frame')}"
+                if shown:
+                    line += f"  [text: {shown}]"
             speed = (i.get("speed") or {}).get("speed_percent", 100.0)
             if speed != 100.0:
                 line += f"  speed {speed:g}%"
