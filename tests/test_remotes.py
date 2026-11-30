@@ -57,9 +57,37 @@ def test_parse_url(url, expected):
 def test_display_url_hides_a_token():
     shown = remotes.display_url("https://me:s3cr3t-token@gitea.example.com:8443/me/film.git")
     assert "s3cr3t" not in shown
-    assert shown == "https://me:***@gitea.example.com:8443/me/film.git"
+    assert shown == "https://***@gitea.example.com:8443/me/film.git"
     assert remotes.display_url("https://gitea.example.com/me/film.git") == \
         "https://gitea.example.com/me/film.git"
+
+
+@pytest.mark.parametrize("url", [
+    "https://ghp_S3CR3T@github.com/me/film.git",                 # token as the user name
+    "https://ghp_S3CR3T:x-oauth-basic@github.com/me/film.git",   # token, then a filler password
+    "http://oauth2:S3CR3T@192.168.1.20:3000/me/film.git",
+    "https://me:S3CR3T@with@sign@gitea.example.com/me/film.git",
+])
+def test_display_url_hides_a_token_wherever_it_sits(url):
+    shown = remotes.display_url(url)
+    assert "S3CR3T" not in shown and "sign" not in shown
+    assert "://***@" in shown and shown.endswith("/me/film.git")
+
+
+def test_addresses_without_a_secret_are_left_alone():
+    for url in ("git@github.com:me/film.git", "ssh://git@nas.local:2222/me/film.git",
+                "/srv/git/film.git", r"C:\repos\film.git", "http://localhost:3000/me/film.git"):
+        assert remotes.display_url(url) == url
+
+
+def test_scrub_cleans_addresses_inside_a_message():
+    message = ("git remote add origin https://me:S3CR3T@gitea.example.com/me/film.git failed: "
+               "error: remote origin already exists. See 'https://tok@host/x.git' and me@example.com")
+    cleaned = remotes.scrub(message)
+    assert "S3CR3T" not in cleaned and "tok@" not in cleaned
+    assert "https://***@gitea.example.com/me/film.git failed" in cleaned
+    assert cleaned.endswith("and me@example.com")
+    assert remotes.scrub("") == "" and remotes.scrub(None) == ""
 
 
 @pytest.mark.parametrize("host,local", [
@@ -217,7 +245,7 @@ def test_cli_remote_add_checks_and_list_hides_tokens(project, tmp_path):
     _vit(project, "remote", "add", "online",
          "https://me:tok3n@gitea.invalid/me/film.git", "--no-check")
     listed = _vit(project, "remote", "list").stdout
-    assert "tok3n" not in listed and "me:***@gitea.invalid" in listed
+    assert "tok3n" not in listed and "https://***@gitea.invalid" in listed
 
 
 def test_cli_remote_check_exit_code(project, tmp_path):
@@ -245,6 +273,98 @@ def test_cli_pull_from_a_second_clone(project, tmp_path):
     pulled = _vit(project, "pull")
     assert pulled.returncode == 0, pulled.stdout + pulled.stderr
     assert os.path.exists(os.path.join(project, "note.txt"))
+
+
+def test_cli_never_prints_a_password_from_an_address(project, tmp_path):
+    secret = "http://me:S3CR3T@127.0.0.1:9/me/film.git"
+    _vit(project, "remote", "add", "online", secret, "--no-check")
+    again = _vit(project, "remote", "add", "online", secret, "--no-check")
+    assert again.returncode == 1 and "already exists" in again.stdout
+    pushed = _vit(project, "push")
+    cloned = _vit(str(tmp_path), "clone", secret, str(tmp_path / "copy"))
+    assert cloned.returncode == 1
+    for run in (again, pushed, cloned):
+        assert "S3CR3T" not in run.stdout + run.stderr
+    assert "http://***@127.0.0.1:9/me/film.git" in again.stdout
+
+
+# --- no terminal: the Resolve menu scripts and panel ---------------------
+
+def _other_clone_pushes(tmp_path, bare, name="note.txt"):
+    other = str(tmp_path / f"other-{name}")
+    _git(str(tmp_path), "clone", "-q", bare, other)
+    with open(os.path.join(other, name), "w") as f:
+        f.write("x")
+    _git(other, "add", name)
+    _git(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name)
+    branch = _git(other, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    assert _git(other, "push", "origin", branch).returncode == 0
+
+
+def test_push_summary_reaches_every_remote_and_explains_the_one_that_failed(project, tmp_path):
+    ok, text = remotes.push_summary(project)
+    assert not ok and "No remote configured" in text and "vit remote add origin" in text
+
+    local, online = _bare(tmp_path, "local"), _bare(tmp_path, "online")
+    git_remote_add(project, "origin", local)
+    git_remote_add(project, "online", online)
+    ok, text = remotes.push_summary(project)
+    assert ok and _heads(local) and _heads(online)
+    assert sorted(l.split("  ")[0] for l in text.splitlines()) == ["Pushed to online", "Pushed to origin"]
+
+    git_remote_add(project, "off", "http://me:S3CR3T@127.0.0.1:9/me/film.git")
+    ok, text = remotes.push_summary(project)
+    assert not ok and "S3CR3T" not in text
+    assert "Pushed to origin" in text and "Pushed to online" in text
+    assert "Failed: off" in text and "Couldn't reach 127.0.0.1" in text
+
+
+def test_pull_summary_follows_the_branch_and_says_when_it_cannot_choose(project, tmp_path):
+    ok, text = remotes.pull_summary(project)
+    assert not ok and "No remote configured" in text and "vit pull" in text
+
+    local, online = _bare(tmp_path, "local"), _bare(tmp_path, "online")
+    git_remote_add(project, "local", local)
+    git_remote_add(project, "online", online)
+    assert remotes.push_summary(project)[0]
+    ok, text = remotes.pull_summary(project)
+    assert not ok and "local, online" in text and "vit pull --remote <name>" in text
+
+    # Once the branch follows one of them, that is where a pull comes from
+    branch = _git(project, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    _git(project, "push", "-u", "online", branch)
+    _other_clone_pushes(tmp_path, online)
+    ok, text = remotes.pull_summary(project)
+    assert ok and text.startswith("Pulled from online"), text
+    assert os.path.exists(os.path.join(project, "note.txt"))
+
+
+def test_pull_from_a_named_remote_and_a_failure_is_explained(project, tmp_path):
+    assert remotes.pull(project) is None
+    assert remotes.pull(project, remote="nowhere") is None
+    local = _bare(tmp_path, "local")
+    git_remote_add(project, "local", local)
+    git_remote_add(project, "off", "http://127.0.0.1:9/me/film.git")
+    assert remotes.push_all(project, only="local")[0]["ok"]
+    _other_clone_pushes(tmp_path, local, "second.txt")
+    result = remotes.pull(project, remote="local", interactive=False)
+    assert result["ok"] and os.path.exists(os.path.join(project, "second.txt"))
+    failed = remotes.pull(project, remote="off", interactive=False)
+    assert failed["ok"] is False and failed["kind"] == "unreachable"
+
+
+def test_sign_in_advice_names_the_command_that_was_run():
+    lines = remotes.advice("https://gitea.example.com/x.git", "online", "auth",
+                           interactive=False, action="pull")
+    assert "vit pull --remote online" in lines[-1]
+
+
+def test_plugin_scripts_no_longer_assume_origin():
+    here = os.path.join(os.path.dirname(__file__), "..", "resolve_plugin")
+    for name in ("vit_push.py", "vit_pull.py", "vit_panel_launcher.py", "vit_panel_tkinter.py"):
+        source = open(os.path.join(here, name), encoding="utf-8").read()
+        assert '"origin"' not in source and "git_push(" not in source and "git_pull(" not in source, name
+        assert "_summary(project_dir" in source, name
 
 
 # --- real git over HTTP, against a server that refuses the sign-in ------

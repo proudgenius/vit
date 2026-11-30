@@ -730,15 +730,10 @@ def cmd_revert(args):
 
 def _print_remote_result(result: dict, done: str) -> None:
     """One remote's outcome, with what to do about it if it failed."""
-    if result["ok"]:
-        print(f"  {done} {result['remote']}  ({result['url']})")
-        return
-    print(f"  Failed: {result['remote']}  ({result['url']})")
-    detail = (result["detail"] or "").strip().splitlines()
-    if detail:
-        print(f"    {detail[-1]}")
-    for line in result["advice"]:
-        print(f"    {line}")
+    from . import remotes
+
+    for line in remotes.result_lines(result, done):
+        print(f"  {line}")
 
 
 def cmd_push(args):
@@ -925,11 +920,13 @@ def cmd_clone(args):
     if os.path.exists(dest):
         print(f"  Error: '{dest}' already exists.")
         sys.exit(1)
-    print(f"  Cloning {url} into '{dest}'...")
+    from . import remotes
+
+    print(f"  Cloning {remotes.display_url(url)} into '{dest}'...")
     try:
         git_clone(url, dest)
     except GitError as e:
-        print(f"  Error: {e}")
+        print(f"  Error: {remotes.scrub(str(e))}")
         sys.exit(1)
     print(f"  Cloned into '{dest}'")
     print(f"  Note: Media files are not included. Open the project in Resolve and relink any offline clips.")
@@ -1355,7 +1352,9 @@ def main():
     try:
         args.func(args)
     except GitError as e:
-        print(f"Error: {e}")
+        # A failed git command names its arguments, a remote's address among them
+        from . import remotes
+        print(f"Error: {remotes.scrub(str(e))}")
         sys.exit(1)
     except KeyboardInterrupt:
         print("\n  Interrupted.")

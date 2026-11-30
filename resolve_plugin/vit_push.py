@@ -1,6 +1,6 @@
 """Vit: Push — Resolve Workspace > Scripts menu item.
 
-Pushes the current branch to the remote so collaborators can pull it.
+Pushes the current branch to every remote so collaborators can pull it.
 """
 import os
 import sys
@@ -25,7 +25,8 @@ else:
 
 def main():
     from resolve_plugin.plugin_utils import get_project_dir, show_error, show_message, _log
-    from vit.core import git_current_branch, git_push, GitError
+    from vit.core import git_current_branch
+    from vit.remotes import push_summary
 
     project_dir = get_project_dir()
     if not project_dir:
@@ -33,24 +34,16 @@ def main():
         return
 
     branch = git_current_branch(project_dir)
-    _log(f"Pushing '{branch}' to origin...")
+    _log(f"Pushing '{branch}'...")
 
-    try:
-        output = git_push(project_dir, "origin", branch)
-        show_message("Vit: Push", f"Pushed '{branch}' to origin.\n\n{output.strip()}")
-    except GitError as e:
-        error_msg = str(e)
-        if "No configured push destination" in error_msg or "does not appear to be a git repository" in error_msg:
-            show_error(
-                "Vit: Push",
-                f"No remote configured.\n\n"
-                f"From terminal, run:\n"
-                f"  cd {project_dir}\n"
-                f"  git remote add origin <your-repo-url>\n"
-                f"  vit push",
-            )
-        else:
-            show_error("Vit: Push", f"Push failed:\n{error_msg}")
+    # Every remote, like 'vit push'; one being off doesn't stop the others,
+    # and git never waits for a sign-in nobody here can type.
+    ok, text = push_summary(project_dir, branch)
+    _log(text)
+    if ok:
+        show_message("Vit: Push", f"Pushed '{branch}'.\n\n{text}")
+    else:
+        show_error("Vit: Push", text)
 
 
 try:

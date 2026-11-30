@@ -7,6 +7,7 @@ This module is the part that used to assume GitHub:
     where one being unreachable doesn't stop the other
   - reading a failure and saying what to do about it on *that* host
   - never hanging on a sign-in prompt when nobody is at a terminal
+  - never printing a password or token that sits in a remote's address
 """
 
 import ipaddress
@@ -15,13 +16,18 @@ import re
 import subprocess
 import sys
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from .core import git_current_branch, git_remote_list
 
 # How long one remote gets before it counts as unreachable
 PUSH_TIMEOUT = 120
+PULL_TIMEOUT = 120
 CHECK_TIMEOUT = 20
+
+# The sign-in part of an http(s) address: everything up to the last "@"
+# before the path starts
+_SIGN_IN = re.compile(r"(?i)\b(https?://)[^/\s'\"@]*(?:@[^/\s'\"@]*)*@")
 
 
 def parse_url(url: str) -> Tuple[str, str]:
@@ -40,18 +46,20 @@ def parse_url(url: str) -> Tuple[str, str]:
     return "file", ""
 
 
+def scrub(text: str) -> str:
+    """The text with the sign-in part of every http(s) address replaced by ***.
+
+    The whole of it goes, not only the password: a token is often put where
+    the user name belongs (https://TOKEN@host/..., or
+    https://TOKEN:x-oauth-basic@host/...), and nothing tells the two apart.
+    SSH addresses (git@host:...) carry no secret and are left alone.
+    """
+    return _SIGN_IN.sub(lambda m: f"{m.group(1)}***@", text or "")
+
+
 def display_url(url: str) -> str:
-    """The URL with any password or token removed, safe to print."""
-    if "://" not in url:
-        return url
-    parts = urlsplit(url)
-    if not parts.password:
-        return url
-    host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
-    return urlunsplit((parts.scheme, f"{parts.username}:***@{host}",
-                       parts.path, parts.query, parts.fragment))
+    """The URL with any user name, password or token removed, safe to print."""
+    return scrub(url)
 
 
 def is_local_host(host: str) -> bool:
@@ -118,7 +126,8 @@ def _credential_helper_hint() -> str:
     return "git config --global credential.helper store   (saves it unencrypted in ~/.git-credentials)"
 
 
-def advice(url: str, remote: str, kind: str, interactive: bool = True) -> List[str]:
+def advice(url: str, remote: str, kind: str, interactive: bool = True,
+           action: str = "push") -> List[str]:
     """What to do about a failed push, pull or check, for this host."""
     proto, host = parse_url(url)
     where = host or display_url(url)
@@ -147,7 +156,7 @@ def advice(url: str, remote: str, kind: str, interactive: bool = True) -> List[s
                  f"  {_credential_helper_hint()}"]
         if not interactive:
             lines.append("This ran without a terminal, so git couldn't ask you. Run "
-                         f"'vit push --remote {remote}' once in a terminal to sign in.")
+                         f"'vit {action} --remote {remote}' once in a terminal to sign in.")
         return lines
 
     if kind == "tls":
@@ -208,16 +217,29 @@ def _git(args: List[str], project_dir: str, interactive: bool,
     return result.returncode == 0, output
 
 
-def _result(name: str, url: str, ok: bool, output: str, interactive: bool) -> dict:
+def _result(name: str, url: str, ok: bool, output: str, interactive: bool,
+            action: str = "push") -> dict:
     kind = None if ok else classify_error(output)
     return {
         "remote": name,
         "url": display_url(url),
         "ok": ok,
-        "detail": output,
+        "detail": scrub(output),
         "kind": kind,
-        "advice": [] if ok else advice(url, name, kind, interactive),
+        "advice": [] if ok else advice(url, name, kind, interactive, action),
     }
+
+
+def result_lines(result: dict, done: str = "Pushed to") -> List[str]:
+    """One remote's outcome as lines of text, with what to do if it failed."""
+    if result["ok"]:
+        return [f"{done} {result['remote']}  ({result['url']})".lstrip()]
+    lines = [f"Failed: {result['remote']}  ({result['url']})"]
+    detail = (result["detail"] or "").strip().splitlines()
+    if detail:
+        lines.append(f"  {detail[-1]}")
+    lines.extend(f"  {line}" for line in result["advice"])
+    return lines
 
 
 def _select(project_dir: str, only: Optional[str]) -> List[dict]:
@@ -255,6 +277,63 @@ def check_all(project_dir: str, only: Optional[str] = None,
         ok, output = _git(["ls-remote", "--heads", r["name"]], project_dir, False, timeout)
         results.append(_result(r["name"], r["url"], ok, "" if ok else output, False))
     return results
+
+
+def pull(project_dir: str, remote: Optional[str] = None,
+         branch: Optional[str] = None, interactive: Optional[bool] = None,
+         timeout: int = PULL_TIMEOUT) -> Optional[dict]:
+    """Pull the branch from one remote, never waiting on a prompt nobody can answer.
+
+    `remote` defaults to the one `default_pull_remote` picks. Returns the same
+    {remote, url, ok, detail, kind, advice} as a push, or None when there is
+    no remote to pull from (none added, or several and the branch follows none).
+    """
+    if interactive is None:
+        interactive = is_interactive()
+    remote = remote or default_pull_remote(project_dir)
+    url = next((r["url"] for r in git_remote_list(project_dir) if r["name"] == remote), None)
+    if not remote or url is None:
+        return None
+    # Name the branch: a plain "git pull <remote>" refuses unless that remote
+    # is the one the branch tracks, which a second remote never is.
+    branch = branch or git_current_branch(project_dir)
+    ok, output = _git(["pull", remote, branch], project_dir, interactive, timeout)
+    return _result(remote, url, ok, output, interactive, action="pull")
+
+
+def _no_remote_text(project_dir: str, action: str) -> str:
+    return ("No remote configured.\n\nFrom a terminal, run:\n"
+            f"  cd {project_dir}\n"
+            "  vit remote add origin <your-repo-url>\n"
+            f"  vit {action}")
+
+
+def push_summary(project_dir: str, branch: Optional[str] = None) -> Tuple[bool, str]:
+    """`vit push` for a place with no terminal: a Resolve menu script or panel.
+
+    Pushes to every remote without ever prompting and returns (all pushed,
+    text): one line per remote, with the reason and what to do under each
+    one that failed. The text is ready for a dialog or a log.
+    """
+    results = push_all(project_dir, branch=branch, interactive=False)
+    if not results:
+        return False, _no_remote_text(project_dir, "push")
+    lines = [line for r in results for line in result_lines(r, "Pushed to")]
+    return all(r["ok"] for r in results), "\n".join(lines)
+
+
+def pull_summary(project_dir: str, branch: Optional[str] = None) -> Tuple[bool, str]:
+    """`vit pull` for a place with no terminal. Returns (pulled, text)."""
+    result = pull(project_dir, branch=branch, interactive=False)
+    if result is None:
+        names = [r["name"] for r in git_remote_list(project_dir)]
+        if not names:
+            return False, _no_remote_text(project_dir, "pull")
+        return False, ("This branch doesn't follow a remote, and there are several "
+                       f"({', '.join(names)}).\n\nFrom a terminal, run:\n"
+                       f"  cd {project_dir}\n"
+                       "  vit pull --remote <name>")
+    return result["ok"], "\n".join(result_lines(result, "Pulled from"))
 
 
 def default_pull_remote(project_dir: str) -> Optional[str]:

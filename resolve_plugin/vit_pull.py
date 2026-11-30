@@ -28,7 +28,8 @@ def main():
     from resolve_plugin.plugin_utils import (
         check_resolve, get_project_dir, show_error, show_message, _log,
     )
-    from vit.core import git_current_branch, git_pull, GitError
+    from vit.core import git_current_branch
+    from vit.remotes import pull_summary
     from vit.deserializer import deserialize_timeline
 
     try:
@@ -44,24 +45,13 @@ def main():
         return
 
     branch = git_current_branch(project_dir)
-    _log(f"Pulling '{branch}' from origin...")
+    _log(f"Pulling '{branch}'...")
 
-    try:
-        output = git_pull(project_dir, "origin", branch)
-        _log(f"Pull output: {output.strip()}")
-    except GitError as e:
-        error_msg = str(e)
-        if "No configured" in error_msg or "does not appear to be a git repository" in error_msg:
-            show_error(
-                "Vit: Pull",
-                f"No remote configured.\n\n"
-                f"From terminal, run:\n"
-                f"  cd {project_dir}\n"
-                f"  git remote add origin <your-repo-url>\n"
-                f"  vit pull",
-            )
-        else:
-            show_error("Vit: Pull", f"Pull failed:\n{error_msg}")
+    # From the remote this branch follows, like 'vit pull'
+    ok, output = pull_summary(project_dir, branch)
+    _log(f"Pull output: {output}")
+    if not ok:
+        show_error("Vit: Pull", output)
         return
 
     project = _resolve.GetProjectManager().GetCurrentProject()

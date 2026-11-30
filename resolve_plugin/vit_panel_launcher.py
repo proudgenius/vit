@@ -265,23 +265,23 @@ def handle_request(request, resolve_app, project_dir):
                 return {"ok": False, "error": f"Merge conflicts. Use terminal: vit merge {target}"}
 
         elif action == "push":
-            from vit.core import git_current_branch, git_push, GitError
+            from vit.core import git_current_branch
+            from vit.remotes import push_summary
             branch = git_current_branch(project_dir)
-            try:
-                output = git_push(project_dir, "origin", branch)
-                return {"ok": True, "branch": branch, "output": output.strip()}
-            except GitError as e:
-                return {"ok": False, "error": str(e)}
+            ok, text = push_summary(project_dir, branch)
+            if ok:
+                return {"ok": True, "branch": branch, "output": text}
+            return {"ok": False, "error": text}
 
         elif action == "pull":
-            from vit.core import git_current_branch, git_pull, GitError
+            from vit.core import git_current_branch
             from vit.deserializer import deserialize_timeline
+            from vit.remotes import pull_summary
 
             branch = git_current_branch(project_dir)
-            try:
-                output = git_pull(project_dir, "origin", branch)
-            except GitError as e:
-                return {"ok": False, "error": str(e)}
+            ok, output = pull_summary(project_dir, branch)
+            if not ok:
+                return {"ok": False, "error": output}
 
             project = resolve_app.GetProjectManager().GetCurrentProject()
             timeline = project.GetCurrentTimeline()

@@ -234,38 +234,29 @@ def main():
             show_error("Vit", f"Merge conflicts.\nUse terminal: vit merge {target}")
 
     def on_push():
-        from vit.core import git_current_branch, git_push, GitError
+        from vit.core import git_current_branch
+        from vit.remotes import push_summary
 
         branch = git_current_branch(project_dir)
         append_log(f"Pushing '{branch}'...")
-        try:
-            output = git_push(project_dir, "origin", branch)
-            append_log(f"Pushed. {output.strip()}")
-            show_message("Vit", f"Pushed '{branch}' to origin.")
-        except GitError as e:
-            err = str(e)
-            append_log(f"Push failed: {err}")
-            if "No configured" in err or "does not appear" in err:
-                show_error("Vit: Push", "No remote configured.\nFrom terminal: git remote add origin <url>")
-            else:
-                show_error("Vit: Push", str(e))
+        ok, text = push_summary(project_dir, branch)
+        append_log(text)
+        if ok:
+            show_message("Vit", f"Pushed '{branch}'.\n\n{text}")
+        else:
+            show_error("Vit: Push", text)
 
     def on_pull():
-        from vit.core import git_current_branch, git_pull, GitError
+        from vit.core import git_current_branch
         from vit.deserializer import deserialize_timeline
+        from vit.remotes import pull_summary
 
         branch = git_current_branch(project_dir)
         append_log(f"Pulling '{branch}'...")
-        try:
-            output = git_pull(project_dir, "origin", branch)
-            append_log(f"Pulled. {output.strip()}")
-        except GitError as e:
-            err = str(e)
-            append_log(f"Pull failed: {err}")
-            if "No configured" in err or "does not appear" in err:
-                show_error("Vit: Pull", "No remote configured.\nFrom terminal: git remote add origin <url>")
-            else:
-                show_error("Vit: Pull", str(e))
+        ok, output = pull_summary(project_dir, branch)
+        append_log(output)
+        if not ok:
+            show_error("Vit: Pull", output)
             return
         project = _resolve.GetProjectManager().GetCurrentProject()
         timeline = project.GetCurrentTimeline()

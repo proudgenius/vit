@@ -145,7 +145,7 @@ Flow: Try git merge → post-merge validation (validator.py) → if issues, send
 
 ## Remotes
 
-Any Git host works (GitHub, Gitea, a LAN server); never assume GitHub in code or messages. vit/remotes.py pushes to every remote in turn (`vit push`), reads a failure into a kind (auth, tls, unreachable, not_found, rejected) and gives advice for that host, hides tokens in printed URLs, and disables git's prompts when there is no terminal so an assistant's push can't hang. Never suggest turning certificate checks off.
+Any Git host works (GitHub, Gitea, a LAN server); never assume GitHub in code or messages. vit/remotes.py pushes to every remote in turn (`vit push`), reads a failure into a kind (auth, tls, unreachable, not_found, rejected) and gives advice for that host, and disables git's prompts when there is no terminal so an assistant's push can't hang. Never print a remote's address or a git error raw: pass it through `remotes.display_url` / `remotes.scrub`, which remove the whole sign-in part (a token can sit in the user name's place). The Resolve plugin has no terminal: its Push and Pull (menu scripts and both panels) go through `remotes.push_summary` / `pull_summary`, not `core.git_push` / `git_pull`. Never suggest turning certificate checks off.
 
 ---
 

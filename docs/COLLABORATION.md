@@ -121,7 +121,10 @@ vit push                # sends to every remote
   `vit push --remote online` sends to one.
 - `vit pull` pulls from the remote the branch tracks, or `origin`. With
   several remotes and neither of those, name one: `vit pull --remote local`.
-- The panel's Push and Pull buttons use the remote called `origin`.
+- The panel's Push and Pull buttons, and the Push and Pull entries in
+  Resolve's Scripts menu, do the same: Push goes to every remote and lists
+  each one's result, Pull comes from the remote the branch tracks, or
+  `origin`.
 
 Signing in over HTTPS: use your username and an **access token** as the
 password (Gitea: Settings > Applications > Generate New Token, with repository
@@ -134,9 +137,9 @@ git config --global credential.helper manager       # Windows
 git config --global credential.helper store         # Linux (saved unencrypted)
 ```
 
-When vit runs without a terminal (from an assistant or a hook) it never waits
-for a sign-in prompt: the push fails straight away and says to sign in once
-from a terminal.
+When vit runs without a terminal (from an assistant, a hook, or the panel
+inside Resolve) it never waits for a sign-in prompt: the push or pull fails
+straight away and says to sign in once from a terminal.
 
 A server with a self-signed certificate is refused until git is told to trust
 that certificate:
@@ -146,5 +149,7 @@ git config --global http.https://nas.local/.sslCAInfo /path/to/server-cert.pem
 ```
 
 A token written into a URL (`https://you:token@host/...`) works, but it is
-stored in plain text in the project's `.git/config`. Vit hides it when it
-prints the URL; a credential helper is the better place for it.
+stored in plain text in the project's `.git/config`. Vit never prints the
+sign-in part of an address (it shows `https://***@host/...`, user name
+included, since a token is often put in the user name's place); a credential
+helper is the better place for it.
