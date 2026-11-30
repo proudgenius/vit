@@ -353,6 +353,42 @@ def test_pull_from_a_named_remote_and_a_failure_is_explained(project, tmp_path):
     assert failed["ok"] is False and failed["kind"] == "unreachable"
 
 
+def test_cli_pull_reports_what_came_in_and_a_missing_remote(project, tmp_path):
+    shared = _bare(tmp_path, "shared")
+    _vit(project, "remote", "add", "origin", shared, "--no-check")
+    assert _vit(project, "push").returncode == 0
+    _other_clone_pushes(tmp_path, shared)
+    pulled = _vit(project, "pull")
+    assert pulled.returncode == 0, pulled.stdout + pulled.stderr
+    assert "Pulled from origin" in pulled.stdout and "note.txt" in pulled.stdout
+    again = _vit(project, "pull")
+    assert again.returncode == 0 and "Already up to date" in again.stdout
+
+    missing = _vit(project, "pull", "--remote", "nowhere")
+    assert missing.returncode == 1 and "no remote called 'nowhere'" in missing.stdout
+
+
+def test_a_pull_that_conflicts_says_so(project, tmp_path):
+    shared = _bare(tmp_path, "shared")
+    git_remote_add(project, "origin", shared)
+    assert remotes.push_summary(project)[0]
+    _other_clone_pushes(tmp_path, shared, "note.txt")
+    with open(os.path.join(project, "note.txt"), "w") as f:
+        f.write("a different note")
+    _git(project, "add", "note.txt")
+    _git(project, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mine")
+
+    result = remotes.pull(project, interactive=False)
+    assert result["ok"] is False
+    text = "\n".join(remotes.result_lines(result, "Pulled from", full=True))
+    assert "Failed: origin" in text
+    # Either git refuses to merge two histories without being told how, or it
+    # merges and hits the conflict; both reasons must reach the reader
+    assert "CONFLICT" in text or "divergent" in text or "reconcile" in text, text
+    pulled = _vit(project, "pull")
+    assert pulled.returncode == 1 and "Failed: origin" in pulled.stdout
+
+
 def test_sign_in_advice_names_the_command_that_was_run():
     lines = remotes.advice("https://gitea.example.com/x.git", "online", "auth",
                            interactive=False, action="pull")
@@ -401,6 +437,15 @@ def test_refused_sign_in_fails_fast_with_token_advice(project, refusing_server):
     assert result["kind"] == "auth"
     text = "\n".join(result["advice"])
     assert "access token" in text and "without a terminal" in text
+
+
+def test_cli_pull_never_waits_for_a_sign_in(project, refusing_server):
+    git_remote_add(project, "origin", refusing_server)
+    pulled = _vit(project, "pull")          # no terminal: stdin is closed, output is piped
+    assert pulled.returncode == 1
+    assert "Failed: origin" in pulled.stdout
+    assert "access token" in pulled.stdout
+    assert "'vit pull --remote origin' once in a terminal" in pulled.stdout
 
 
 def test_server_that_is_off_reads_as_unreachable(project):

@@ -27,7 +27,6 @@ from .core import (
     git_merge,
     git_merge_abort,
     git_merge_base,
-    git_pull,
     git_push_set_upstream,
     git_remote_add,
     git_remote_list,
@@ -767,22 +766,18 @@ def cmd_pull(args):
         else:
             print("  No remotes yet. Add one: vit remote add origin <url>")
         sys.exit(1)
-    # Name the branch: a plain "git pull <remote>" refuses unless that remote
-    # is the one the branch tracks, which a second remote never is.
-    branch = args.branch or git_current_branch(project_dir)
-    try:
-        output = git_pull(project_dir, remote, branch)
-        print(f"  Pulled from {remote}")
-        if output.strip():
-            print(output)
-    except GitError as e:
-        err = str(e)
-        print(f"  Error: {err}")
-        url = next((r["url"] for r in git_remote_list(project_dir)
-                    if r["name"] == remote), "")
-        for line in remotes.advice(url, remote, remotes.classify_error(err)):
-            print(f"    {line}")
+    # Through remotes.pull, like push: with no terminal (an assistant, a hook)
+    # git fails instead of waiting for a sign-in nobody can type.
+    result = remotes.pull(project_dir, remote=remote, branch=args.branch)
+    if result is None:
+        print(f"  Error: there is no remote called '{remote}'. See 'vit remote list'.")
         sys.exit(1)
+    for line in remotes.result_lines(result, "Pulled from", full=True):
+        print(f"  {line}")
+    if not result["ok"]:
+        sys.exit(1)
+    if result["detail"]:
+        print(result["detail"])
 
 
 def cmd_validate(args):

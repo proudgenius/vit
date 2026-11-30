@@ -203,8 +203,9 @@ def is_interactive() -> bool:
         return False
 
 
-def _git(args: List[str], project_dir: str, interactive: bool,
-         timeout: int) -> Tuple[bool, str]:
+def _git_both(args: List[str], project_dir: str, interactive: bool,
+              timeout: int) -> Tuple[bool, str, str]:
+    """Run git. Returns (ok, stdout, stderr)."""
     try:
         result = subprocess.run(
             ["git"] + args, cwd=project_dir, capture_output=True, text=True,
@@ -212,9 +213,14 @@ def _git(args: List[str], project_dir: str, interactive: bool,
             stdin=None if interactive else subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
-        return False, f"timed out after {timeout} seconds"
-    output = (result.stderr.strip() or result.stdout.strip())
-    return result.returncode == 0, output
+        return False, "", f"timed out after {timeout} seconds"
+    return result.returncode == 0, result.stdout.strip(), result.stderr.strip()
+
+
+def _git(args: List[str], project_dir: str, interactive: bool,
+         timeout: int) -> Tuple[bool, str]:
+    ok, out, err = _git_both(args, project_dir, interactive, timeout)
+    return ok, (err or out)
 
 
 def _result(name: str, url: str, ok: bool, output: str, interactive: bool,
@@ -230,14 +236,18 @@ def _result(name: str, url: str, ok: bool, output: str, interactive: bool,
     }
 
 
-def result_lines(result: dict, done: str = "Pushed to") -> List[str]:
-    """One remote's outcome as lines of text, with what to do if it failed."""
+def result_lines(result: dict, done: str = "Pushed to", full: bool = False) -> List[str]:
+    """One remote's outcome as lines of text, with what to do if it failed.
+
+    A failure shows the last line git printed; `full` shows all of them,
+    for a pull, where the reason (a conflict, local changes in the way) can
+    be anywhere in the output.
+    """
     if result["ok"]:
         return [f"{done} {result['remote']}  ({result['url']})".lstrip()]
     lines = [f"Failed: {result['remote']}  ({result['url']})"]
-    detail = (result["detail"] or "").strip().splitlines()
-    if detail:
-        lines.append(f"  {detail[-1]}")
+    detail = [l for l in (result["detail"] or "").strip().splitlines() if l.strip()]
+    lines.extend(f"  {line}" for line in (detail if full else detail[-1:]))
     lines.extend(f"  {line}" for line in result["advice"])
     return lines
 
@@ -286,7 +296,9 @@ def pull(project_dir: str, remote: Optional[str] = None,
 
     `remote` defaults to the one `default_pull_remote` picks. Returns the same
     {remote, url, ok, detail, kind, advice} as a push, or None when there is
-    no remote to pull from (none added, or several and the branch follows none).
+    no remote to pull from (none added, several and the branch follows none,
+    or no remote of that name). `detail` is what came in when it worked, and
+    everything git said when it didn't.
     """
     if interactive is None:
         interactive = is_interactive()
@@ -297,7 +309,15 @@ def pull(project_dir: str, remote: Optional[str] = None,
     # Name the branch: a plain "git pull <remote>" refuses unless that remote
     # is the one the branch tracks, which a second remote never is.
     branch = branch or git_current_branch(project_dir)
-    ok, output = _git(["pull", remote, branch], project_dir, interactive, timeout)
+    # --no-edit: a merge commit takes git's own message instead of opening an editor
+    ok, out, err = _git_both(["pull", "--no-edit", remote, branch],
+                             project_dir, interactive, timeout)
+    if ok:
+        output = out or err          # the summary of what changed
+    else:
+        # Fetch chatter first, so the reason (a conflict, an error) ends the text
+        parts = (err, out) if "CONFLICT" in out else (out, err)
+        output = "\n".join(part for part in parts if part)
     return _result(remote, url, ok, output, interactive, action="pull")
 
 
@@ -333,7 +353,7 @@ def pull_summary(project_dir: str, branch: Optional[str] = None) -> Tuple[bool, 
                        f"({', '.join(names)}).\n\nFrom a terminal, run:\n"
                        f"  cd {project_dir}\n"
                        "  vit pull --remote <name>")
-    return result["ok"], "\n".join(result_lines(result, "Pulled from"))
+    return result["ok"], "\n".join(result_lines(result, "Pulled from", full=True))
 
 
 def default_pull_remote(project_dir: str) -> Optional[str]:
